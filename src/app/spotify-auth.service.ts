@@ -8,18 +8,78 @@ export class SpotifyAuthService {
   // Works with both the Mac's local address and an HTTPS tunnel.
   private redirectUri = `${window.location.origin}/callback`;
 
-  // Restore the token if this browser tab reloads.
-  accessToken: string | null =
-    sessionStorage.getItem('spotify-access-token');
+  readonly connected = signal(!!sessionStorage.getItem('spotify-access-token'));
+  readonly status = signal('');
+  private refreshing?: Promise<string>;
 
-  // Indicate whether we restored a token or need to connect.
-  status = signal(
-    this.accessToken ? 'Spotify token restored' : 'Not connected'
-  );
+  private saveTokens(tokens: { access_token: string; refresh_token?: string; expires_in: number }) {
+    if (!tokens.access_token) throw new Error('No access token returned.');
+    sessionStorage.setItem('spotify-access-token', tokens.access_token);
+    sessionStorage.setItem('spotify-expiry', String(Date.now() + tokens.expires_in * 1000));
+    // Spotify may omit the refresh token when the previous one remains valid.
+    if (tokens.refresh_token) sessionStorage.setItem('spotify-refresh', tokens.refresh_token);
+    this.connected.set(true);
+    this.status.set('');
+    return tokens.access_token;
+  }
+
+  private expired(): never {
+    for (const key of ['spotify-access-token', 'spotify-expiry', 'spotify-refresh']) {
+      sessionStorage.removeItem(key);
+    }
+    this.connected.set(false);
+    this.status.set('Session expired. Please reconnect.');
+    throw new Error(this.status());
+  }
+
+  // Share renewals between the SDK, playlist requests and playback polling.
+  async token(rejected?: string): Promise<string> {
+    if (this.refreshing) return this.refreshing;
+    const current = sessionStorage.getItem('spotify-access-token');
+    const expiry = Number(sessionStorage.getItem('spotify-expiry'));
+    if (current && current !== rejected && (!expiry || expiry > Date.now() + 60000)) return current;
+
+    const refresh = sessionStorage.getItem('spotify-refresh');
+    if (!refresh) return this.expired();
+    this.refreshing = this.renew(refresh);
+    try {
+      return await this.refreshing;
+    } finally {
+      this.refreshing = undefined;
+    }
+  }
+
+  private async renew(refresh: string) {
+    const response = await fetch('https://accounts.spotify.com/api/token', {
+      method: 'POST',
+      body: new URLSearchParams({
+        client_id: this.clientId,
+        grant_type: 'refresh_token',
+        refresh_token: refresh,
+      }),
+    });
+    if (response.status === 400 || response.status === 401) return this.expired();
+    if (!response.ok) throw new Error('Could not refresh Spotify session. Please retry.');
+    return this.saveTokens(await response.json());
+  }
+
+  async request(url: string, init: RequestInit = {}) {
+    const send = (token: string) => {
+      const headers = new Headers(init.headers);
+      headers.set('Authorization', 'Bearer ' + token);
+      return fetch(url, { ...init, headers });
+    };
+    const token = await this.token();
+    const response = await send(token);
+    if (response.status !== 401) return response;
+    const retry = await send(await this.token(token));
+    if (retry.status === 401) return this.expired();
+    return retry;
+  }
 
   private randomString(): string {
     return Array.from(crypto.getRandomValues(new Uint8Array(32)))
-      .map(value => value.toString(16).padStart(2, '0'))
+      .map((value) => value.toString(16).padStart(2, '0'))
       .join('');
   }
 
@@ -31,14 +91,9 @@ export class SpotifyAuthService {
       sessionStorage.setItem('spotify-verifier', verifier);
       sessionStorage.setItem('spotify-state', state);
 
-      const digest = await crypto.subtle.digest(
-        'SHA-256',
-        new TextEncoder().encode(verifier),
-      );
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
 
-      const challenge = btoa(
-        String.fromCharCode(...new Uint8Array(digest)),
-      )
+      const challenge = btoa(String.fromCharCode(...new Uint8Array(digest)))
         .replace(/\+/g, '-')
         .replace(/\//g, '_')
         .replace(/=+$/, '');
@@ -62,9 +117,7 @@ export class SpotifyAuthService {
         ].join(' '),
       });
 
-      window.location.assign(
-        `https://accounts.spotify.com/authorize?${params}`,
-      );
+      window.location.assign(`https://accounts.spotify.com/authorize?${params}`);
     } catch (error) {
       this.status.set(`Login failed: ${String(error)}`);
     }
@@ -93,40 +146,27 @@ export class SpotifyAuthService {
         throw new Error('Missing login details. Please reconnect.');
       }
 
-      const response = await fetch(
-        'https://accounts.spotify.com/api/token',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-          body: new URLSearchParams({
-            client_id: this.clientId,
-            grant_type: 'authorization_code',
-            code,
-            redirect_uri: this.redirectUri,
-            code_verifier: verifier,
-          }),
+      const response = await fetch('https://accounts.spotify.com/api/token', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded',
         },
-      );
+        body: new URLSearchParams({
+          client_id: this.clientId,
+          grant_type: 'authorization_code',
+          code,
+          redirect_uri: this.redirectUri,
+          code_verifier: verifier,
+        }),
+      });
 
       if (!response.ok) {
         throw new Error(`Token request failed (${response.status})`);
       }
 
       const tokens = await response.json();
-      if (!tokens.access_token) throw new Error('No access token returned.');
-
-      this.accessToken = tokens.access_token;
-
-      // Preserve the token through reloads in this tab.
-      sessionStorage.setItem(
-        'spotify-access-token',
-        tokens.access_token
-      );
-
-      this.status.set('Connected to Spotify');
-
+      sessionStorage.removeItem('spotify-refresh');
+      this.saveTokens(tokens);
     } catch (error) {
       this.status.set(`Connection failed: ${String(error)}`);
     } finally {

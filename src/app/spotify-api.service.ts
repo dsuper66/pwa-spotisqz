@@ -58,16 +58,6 @@ export interface SpotifyPlaybackState {
   } | null;
 }
 
-// A Spotify player that our app may be able to control.
-export interface SpotifyDevice {
-  id: string | null;
-  name: string;
-  type: string;
-  is_active: boolean;
-  is_restricted: boolean;
-}
-
-// Angular creates one shared instance of this service for the app.
 @Injectable({ providedIn: 'root' })
 export class SpotifyApiService {
   // Obtain the authentication service so we can use its access token.
@@ -76,25 +66,16 @@ export class SpotifyApiService {
   // Return a Promise because retrieving playlists takes time.
   // The Promise eventually supplies the complete playlist array.
   async getPlaylists(): Promise<SpotifyPlaylist[]> {
-    const token = this.auth.accessToken;
-
-    // We cannot request account data until the user has connected.
-    if (!token) throw new Error('Connect Spotify first.');
-
-    // Accumulate all pages into this array.
     const playlists: SpotifyPlaylist[] = [];
 
     // Start by requesting up to 50 playlists from the current account.
-    let url: string | null =
-      'https://api.spotify.com/v1/me/playlists?limit=50';
+    let url: string | null = 'https://api.spotify.com/v1/me/playlists?limit=50';
 
     // Continue until Spotify returns no next-page URL.
     while (url) {
       // Make a background HTTP request directly from the browser.
       // The Bearer token proves that the user authorised our app.
-      const response = await fetch(url, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
+      const response = await this.auth.request(url);
 
       // HTTP errors don't automatically cause fetch() to throw.
       // Check the status ourselves and report failures to the caller.
@@ -106,9 +87,7 @@ export class SpotifyApiService {
       const page: PlaylistPage = await response.json();
 
       // Ignore any null entries returned by Spotify.
-      const validPlaylists = page.items.filter(
-        (item): item is SpotifyPlaylist => item !== null,
-      );
+      const validPlaylists = page.items.filter((item): item is SpotifyPlaylist => item !== null);
 
       // Append this page's playlists to the accumulated array.
       // "..." passes each array element individually to push().
@@ -124,12 +103,6 @@ export class SpotifyApiService {
 
   // Retrieve all playlist entries, preserving their original order.
   async getPlaylistTracks(playlistId: string): Promise<SpotifyTrack[]> {
-    const token = this.auth.accessToken;
-
-    if (!token) {
-      throw new Error('Connect Spotify first.');
-    }
-
     const tracks: SpotifyTrack[] = [];
 
     //let url: string | null =
@@ -139,11 +112,7 @@ export class SpotifyApiService {
 
     // Keep fetching until Spotify returns no next-page URL.
     while (url) {
-      const response = await fetch(url, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      });
+      const response = await this.auth.request(url);
 
       if (!response.ok) {
         throw new Error(`Track request failed (${response.status})`);
@@ -172,62 +141,8 @@ export class SpotifyApiService {
     return tracks;
   }
 
-  // Start the playlist track at the chosen position on the active Spotify device.
-  async playPlaylistTrack(
-    playlistUri: string,
-    index: number
-  ): Promise<void> {
-    const token = this.auth.accessToken;
-
-    if (!token) {
-      throw new Error('Connect Spotify first.');
-    }
-
-    const response = await fetch(
-      'https://api.spotify.com/v1/me/player/play',
-      {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          // The playlist supplies the context for subsequent tracks.
-          context_uri: playlistUri,
-
-          // Positions start at zero, just like our grid's $index.
-          offset: { position: index },
-
-          // Start at the beginning of the chosen track.
-          position_ms: 0,
-        }),
-      }
-    );
-
-    if (!response.ok) {
-      const detail = await response.text();
-
-      throw new Error(
-        `Playback request failed (${response.status}): ${detail}`
-      );
-    }
-
-    // Successful playback requests return no JSON body.
-  }
-
-  // Read Spotify's current playback without changing it.
   async getPlaybackState(): Promise<SpotifyPlaybackState | null> {
-    const token = this.auth.accessToken;
-
-    if (!token) {
-      throw new Error('Connect Spotify first.');
-    }
-
-    const response = await fetch('https://api.spotify.com/v1/me/player', {
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
+    const response = await this.auth.request('https://api.spotify.com/v1/me/player');
 
     // Spotify can return an empty response when no playback is available.
     if (response.status === 204) {
@@ -237,37 +152,9 @@ export class SpotifyApiService {
     if (!response.ok) {
       const detail = await response.text();
 
-      throw new Error(
-        `Playback state request failed (${response.status}): ${detail}`
-      );
+      throw new Error(`Playback state request failed (${response.status}): ${detail}`);
     }
 
     return await response.json();
   }
-
-  // List available players without changing playback.
-  async getDevices(): Promise<SpotifyDevice[]> {
-    const token = this.auth.accessToken;
-
-    if (!token) {
-      throw new Error('Connect Spotify first.');
-    }
-
-    const response = await fetch(
-      'https://api.spotify.com/v1/me/player/devices',
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-        },
-      }
-    );
-
-    if (!response.ok) {
-      throw new Error(`Device request failed (${response.status})`);
-    }
-
-    const data: { devices: SpotifyDevice[] } = await response.json();
-    return data.devices;
-  }
-
 }

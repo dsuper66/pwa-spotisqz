@@ -1,145 +1,82 @@
-<h1>SpotiSqz</h1>
-
-<!-- Keep connection, loading and playback messages above the controls. -->
-<div class="status-messages" aria-live="polite">
-
-  <!--MESSAGES-->
-  <p>{{ auth.status() }}</p>
-
-  @if (playlistStatus()) {
-  <p>{{ playlistStatus() }}</p>
+<div aria-live="polite">
+  @if (auth.status()) {
+    <p>{{ auth.status() }}</p>
   }
-
-  @if (playbackStatus()) {
-  <p>{{ playbackStatus() }}</p>
-  }
-
-  @if (selectedIndex() !== null) {
-  <!-- Display the full title even when its tile label is clipped. -->
-  <p>Selected: {{ tracks()[selectedIndex()!].name }}</p>
-  } @else if (tracks().length > 0) {
-  <p>Tap a track.</p>
-  }
-
-  @if (restoringDisplay()) {
-  <p>Restoring display…</p>
-  }
-
-  @if (deviceStatus()) {
-  <p>{{ deviceStatus() }}</p>
-  }
-
-  @if (browserPlayerStatus()) {
-  <p>{{ browserPlayerStatus() }}</p>
+  @if (auth.connected()) {
+    @if (playlistStatus()) {
+      <p>{{ playlistStatus() }}</p>
+    }
+    @if (browserPlayerStatus()) {
+      <p>{{ browserPlayerStatus() }}</p>
+    }
   }
 </div>
 
-<!-- DEV MSG Keep the layout measurements visible while developing. -->
-<p>
-  Tracks: {{ tracks().length }},
-  width: {{ gridSize().width }},
-  height: {{ gridSize().height }},
-  columns: {{ gridColumns() }}
-</p>
+@if (!auth.connected()) {
+  @if (!restoringDisplay()) {
+    <button (click)="auth.login()">Connect Spotify</button>
+  }
+} @else {
+  @if (playlistFailed()) {
+    <button (click)="restoreDisplay()">Retry playlists</button>
+  }
+  @if (!browserDeviceId() && !browserPlayerLoading()) {
+    <button (click)="reconnect()">Reconnect player</button>
+  }
+  @if (selectedPlaylist()) {
+    <nav class="playback-controls" aria-label="Playback">
+      <button aria-label="Home" (click)="showPlaylists()">⌂</button>
+      <button
+        aria-label="Previous"
+        (click)="previousBrowserTrack()"
+        [disabled]="!browserDeviceId()"
+      >
+        ⏮︎
+      </button>
+      <button aria-label="Play" (click)="resumeBrowserAudio()" [disabled]="!browserDeviceId()">
+        ▶︎
+      </button>
+      <button aria-label="Pause" (click)="pauseBrowserAudio()" [disabled]="!browserDeviceId()">
+        ⏸︎
+      </button>
+      <button aria-label="Next" (click)="nextBrowserTrack()" [disabled]="!browserDeviceId()">
+        ⏭︎
+      </button>
+    </nav>
+  }
 
-<!-- BUTTONS-->
-<button (click)="auth.login()">Connect Spotify</button>
-
-<!-- Clicking invokes the method defined in app.ts.
-     Disable the button while a request is in progress. -->
-<button (click)="loadPlaylists()" [disabled]="loadingPlaylists()">
-  Load playlists
-</button>
-
-<!-- A temporary diagnostic button; does not start or stop music. -->
-<button (click)="checkDevices()" [disabled]="checkingDevices()">
-  Check devices
-</button>
-
-@if (selectedPlaylist(); as playlist) {
-<button (click)="showPlaylists()">Back to playlists</button>
-
-<!--spotify api
-<button (click)="enableBrowserPlayer()" [disabled]="browserPlayerLoading() || browserDeviceId() !== null">
-  Enable browser player
-</button>
-
-<button (click)="pauseBrowserAudio()" [disabled]="!browserDeviceId()">
-  Pause browser audio
-</button>
-
-<button (click)="resumeBrowserAudio()" [disabled]="!browserDeviceId()">
-  Resume browser audio
-</button>
--->
-
-<div class="playback-controls">
-  <button
-    (click)="previousBrowserTrack()"
-    [disabled]="!browserDeviceId()"
-  >
-    Previous
-  </button>
-
-  <!-- Play resumes the current track; tapping a tile starts that track. -->
-  <button
-    (click)="resumeBrowserAudio()"
-    [disabled]="!browserDeviceId()"
-  >
-    Play
-  </button>
-
-  <button
-    (click)="pauseBrowserAudio()"
-    [disabled]="!browserDeviceId()"
-  >
-    Pause
-  </button>
-
-  <button
-    (click)="nextBrowserTrack()"
-    [disabled]="!browserDeviceId()"
-  >
-    Next
-  </button>
-</div>
-
-<!-- Keep a retry available if automatic player setup fails. -->
-@if (!browserDeviceId()) {
-  <button
-    (click)="enableBrowserPlayer()"
-    [disabled]="browserPlayerLoading()"
-  >
-    {{ browserPlayerLoading() ? 'Preparing player…' : 'Retry player connection' }}
-  </button>
+  @if (!restoringDisplay()) {
+    <div
+      #trackGrid
+      class="track-grid"
+      [style.grid-template-columns]="'repeat(' + gridColumns() + ', minmax(0, 1fr))'"
+      [style.grid-auto-rows.px]="gridTileHeight()"
+    >
+      @if (!selectedPlaylist()) {
+        @for (playlist of playlists(); track playlist.id) {
+          <button
+            class="track-square"
+            (click)="selectPlaylist(playlist)"
+            [disabled]="loadingTracks()"
+          >
+            <span class="track-label">{{ playlist.name }}</span>
+          </button>
+        }
+      } @else {
+        @for (track of tracks(); track $index) {
+          <button
+            class="track-square"
+            [class.playing]="playingIndex() === $index"
+            [class.selected]="selectedIndex() === $index"
+            [attr.aria-current]="playingIndex() === $index ? 'true' : null"
+            [attr.aria-busy]="selectedIndex() === $index"
+            [disabled]="startingPlayback() || !browserDeviceId()"
+            (click)="playTrack($index)"
+          >
+            <span class="track-label">{{ track.name }}</span>
+          </button>
+        }
+      }
+    </div>
+  }
 }
-
-<!--PLAYLIST NAME-->
-<h2>{{ playlist.name }}</h2>
-}
-
-
-
-<!-- GRID (playlists or tracks)-->
-<!-- One measured grid, shared by playlists and tracks. -->
-<div #trackGrid class="track-grid" [style.grid-template-columns]="'repeat(' + gridColumns() + ', minmax(0, 1fr))'"
-  [style.grid-auto-rows.px]="gridTileHeight()">
-  @if (showingPlaylists()) {
-  @for (playlist of playlists(); track playlist.id) {
-  <!-- Reuse the track tile appearance and dimensions. -->
-  <button class="track-square" (click)="selectPlaylist(playlist)">
-    <span class="track-label">{{ playlist.name }}</span>
-  </button>
-  }
-  } @else {
-  <!-- Position identifies entries when a track appears more than once. -->
-  @for (track of tracks(); track $index) {
-  <button class="track-square" 
-    [class.playing]="playingIndex() === $index"
-    [disabled]="startingPlayback()" 
-    (click)="playTrack($index)">
-    <span class="track-label">{{ track.name }}</span>
-  </button>
-  }
-  }
-</div>

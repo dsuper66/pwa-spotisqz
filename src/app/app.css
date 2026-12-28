@@ -59,56 +59,29 @@
   text-align: center;
 }
 
-.track-square.selected {
-  background: #f3a8af;
-}
-
 /* Green marks the current track, including when paused. */
 .track-square.playing {
   background: #a6dfb4;
 }
 
-.playlist-grid {
-  display: grid;
-
-  /* Adjust the number of columns to the available screen width. */
-  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
-  gap: 6px;
+/* A fresh request takes priority, even when restarting the current track. */
+.track-square.selected {
+  background: #f3a8af;
 }
 
-.playlist-tile {
-  /* Portrait tiles, with the playlist name centred. */
-  aspect-ratio: 4 / 5;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-
-  padding: 6px;
-  border: 1px solid #8ba8bf;
-  background: #c5e1f9;
-  color: #17212b;
-
-  font: inherit;
-  font-size: 12px;
-  text-align: center;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-
-/* Keep the messages together without large paragraph gaps. */
-.status-messages {
-  margin-bottom: 12px;
-}
-
-.status-messages p {
-  margin: 4px 0;
-}
-
-/* Keep the playback controls together and allow wrapping on narrow screens. */
 .playback-controls {
   display: flex;
-  flex-wrap: wrap;
   justify-content: center;
-  gap: 8px;
-  margin-block: 12px;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.playback-controls button {
+  width: 48px;
+  min-height: 44px;
+  font-size: 22px;
+}
+
+p {
+  margin: 4px 0;
 }
