@@ -185,3 +185,39 @@ it('releases the loading screen when the SDK never arrives', async () => {
     vi.useRealTimers();
   }
 });
+
+it('logs out from the playlist grid and ignores a late token renewal', async () => {
+  const fixture = TestBed.createComponent(App);
+  await fixture.whenStable();
+  const app = fixture.componentInstance;
+  const disconnect = vi.fn();
+  vi.stubGlobal('Spotify', {
+    Player: class {
+      addListener() {}
+      connect() {
+        return Promise.resolve(true);
+      }
+      disconnect = disconnect;
+    },
+  });
+  app.auth.connected.set(true);
+  await app.enableBrowserPlayer();
+  app.playlists.set([{ id: '1', name: 'Private playlist', uri: 'list' }]);
+  sessionStorage.setItem('spotify-selected-playlist', '1');
+  sessionStorage.setItem('spotify-refresh', 'refresh');
+  sessionStorage.setItem('spotify-access-token', 'old');
+  sessionStorage.setItem('spotify-expiry', '1');
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(Response.json({ access_token: 'late', expires_in: 3600 })),
+  );
+  const renewal = app.auth.token();
+  fixture.detectChanges();
+  fixture.nativeElement.querySelector('.logout').click();
+  await expect(renewal).rejects.toThrow('Signed out');
+  fixture.detectChanges();
+  expect(disconnect).toHaveBeenCalledOnce();
+  expect(app.playlists()).toEqual([]);
+  expect(sessionStorage.length).toBe(0);
+  expect(fixture.nativeElement.textContent.trim()).toBe('Connect Spotify');
+});

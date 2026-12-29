@@ -12,7 +12,28 @@ export class SpotifyAuthService {
   readonly status = signal('');
   private refreshing?: Promise<string>;
 
+  // A new login goes through a full-page redirect and creates a new service.
+  private loggedOut = false;
+
+  logout() {
+    this.loggedOut = true;
+    this.connected.set(false);
+    this.status.set('');
+    for (const key of [
+      'access-token',
+      'expiry',
+      'refresh',
+      'state',
+      'verifier',
+      'selected-playlist',
+    ]) {
+      sessionStorage.removeItem('spotify-' + key);
+    }
+  }
+
   private saveTokens(tokens: { access_token: string; refresh_token?: string; expires_in: number }) {
+    // A renewal already in flight must not restore a signed-out session.
+    if (this.loggedOut) throw new Error('Signed out');
     if (!tokens.access_token) throw new Error('No access token returned.');
     sessionStorage.setItem('spotify-access-token', tokens.access_token);
     sessionStorage.setItem('spotify-expiry', String(Date.now() + tokens.expires_in * 1000));
@@ -34,6 +55,7 @@ export class SpotifyAuthService {
 
   // Share renewals between the SDK, playlist requests and playback polling.
   async token(rejected?: string): Promise<string> {
+    if (this.loggedOut) throw new Error('Signed out');
     if (this.refreshing) return this.refreshing;
     const current = sessionStorage.getItem('spotify-access-token');
     const expiry = Number(sessionStorage.getItem('spotify-expiry'));
@@ -101,6 +123,8 @@ export class SpotifyAuthService {
       const params = new URLSearchParams({
         client_id: this.clientId,
         response_type: 'code',
+        // Ask Spotify to show consent even if the browser remembers an account.
+        show_dialog: 'true',
         redirect_uri: this.redirectUri,
         code_challenge_method: 'S256',
         code_challenge: challenge,

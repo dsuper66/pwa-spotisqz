@@ -191,6 +191,7 @@ export class App {
     try {
       // Retrieve all pages, then update the displayed list.
       const playlists = await this.api.getPlaylists();
+      if (!this.auth.connected()) return;
 
       // Sort alphabetically, ignoring differences in case.
       this.playlists.set(
@@ -224,6 +225,7 @@ export class App {
 
     try {
       const tracks = await this.api.getPlaylistTracks(playlist.id);
+      if (!this.auth.connected()) return;
 
       // Updating the signal causes Angular to redraw the grid.
       this.tracks.set(tracks);
@@ -336,6 +338,15 @@ export class App {
     old?.disconnect();
   }
 
+  logout() {
+    this.auth.logout();
+    this.releasePlayer();
+    this.showPlaylists();
+    this.playlists.set([]);
+    this.playlistFailed.set(false);
+    this.browserPlayerStatus.set('');
+  }
+
   reconnect() {
     this.releasePlayer();
     void this.enableBrowserPlayer();
@@ -395,7 +406,7 @@ export class App {
         });
       }
 
-      if (this.destroyed) return;
+      if (this.destroyed || !this.auth.connected()) return;
       this.browserPlayerStatus.set('Connecting to Spotify…');
       let sdkToken: string | undefined;
       const player = new Spotify.Player({
