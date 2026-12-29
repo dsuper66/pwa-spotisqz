@@ -44,8 +44,9 @@ it('keeps a request pink until the matching playlist and track are confirmed', a
     'Home',
     'Previous',
     'Play',
-    'Pause',
     'Next',
+    'History',
+    'Logout',
   ]);
   const tiles = fixture.nativeElement.querySelectorAll('.track-square');
   tiles[1].click();
@@ -223,7 +224,15 @@ it('logs out from the playlist grid and ignores a late token renewal', async () 
   );
   const renewal = app.auth.token();
   fixture.detectChanges();
-  fixture.nativeElement.querySelector('.logout').click();
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const logout = fixture.nativeElement.querySelector('.logout');
+  logout.click();
+  expect(app.auth.connected()).toBe(true);
+  expect(disconnect).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem('spotify-refresh')).toBe('refresh');
+  logout.click();
+  expect(confirm).toHaveBeenCalledTimes(2);
+  confirm.mockRestore();
   await expect(renewal).rejects.toThrow('Signed out');
   fixture.detectChanges();
   expect(disconnect).toHaveBeenCalledOnce();
@@ -262,4 +271,202 @@ it('numbers playable tracks and shows artist credits in the grid and summary', a
   );
   app.applyPlayback('list', 'a');
   expect(app.trackSummary()).toBe('vocals 1/2 : Intro');
+});
+
+it('records observed playback on Home and replays the selected suffix without creating playlists', async () => {
+  const { IDBFactory, IDBKeyRange } = await import('fake-indexeddb');
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+  const listeners = new Map<string, Function>();
+  vi.stubGlobal('Spotify', {
+    Player: class {
+      addListener(name: string, listener: Function) {
+        listeners.set(name, listener);
+      }
+      connect() {
+        listeners.get('ready')!({ device_id: 'browser' });
+        return Promise.resolve(true);
+      }
+      activateElement = vi.fn();
+      disconnect() {}
+    },
+  });
+  const fixture = TestBed.createComponent(App);
+  await fixture.whenStable();
+  const app = fixture.componentInstance;
+  app.auth.connected.set(true);
+  const request = vi
+    .spyOn(app.auth, 'request')
+    .mockResolvedValueOnce(Response.json({ account_id: 'one', display_name: 'Sam' }))
+    .mockResolvedValue(new Response(null, { status: 204 }));
+  await app.openHistory();
+  await app.enableBrowserPlayer();
+  const history = app.history()!;
+  app.playlists.set([{ id: 'source', name: 'Vocals', uri: 'spotify:playlist:source' }]);
+  const track = (name: string) => ({
+    uri: 'spotify:track:' + name,
+    name,
+    artists: [{ name: 'Vocalist' }],
+    album: { uri: 'spotify:album:album', name: 'Album', images: [{ url: 'cover' }] },
+  });
+  fixture.detectChanges();
+  expect(fixture.nativeElement.querySelector('.track-summary').textContent.trim()).toBe(
+    'user:Sam · playlists:1',
+  );
+  const poll = vi.spyOn(app.api, 'getPlaybackState');
+  for (const name of ['A', 'B', 'C', 'B']) {
+    poll.mockResolvedValue({
+      is_playing: true,
+      context: { uri: 'spotify:playlist:source' },
+      item: track(name),
+      progress_ms: 10000,
+    });
+    await app.refreshPlayback();
+  }
+  function checkControls() {
+    fixture.detectChanges();
+    const buttons = fixture.nativeElement.querySelectorAll(
+      '.playback-controls button',
+    ) as NodeListOf<HTMLButtonElement>;
+    expect(Array.from(buttons, (b) => b.ariaLabel)).toEqual([
+      'Home',
+      'Previous',
+      app.browserPlaying() ? 'Pause' : 'Play',
+      'Next',
+      'History',
+      'Logout',
+    ]);
+    return buttons;
+  }
+  checkControls()[4].click();
+  checkControls();
+  expect(fixture.nativeElement.querySelector('.track-label').textContent).toContain('4 plays');
+  const day = history.days()[0].day;
+  await app.selectDay(day);
+  expect(app.tracks().map((t) => t.name)).toEqual(['A', 'B', 'C', 'B']);
+  fixture.detectChanges();
+  const times = fixture.nativeElement.querySelectorAll(
+    '.history-track time',
+  ) as NodeListOf<HTMLElement>;
+  expect(Array.from(times, (t) => t.textContent)).toEqual(
+    app.daily()!.map((entry) => new Date(entry.playedAt).toTimeString().slice(0, 5)),
+  );
+  await app.playTrack(1);
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[1][0]).toContain('/me/player/play?device_id=browser');
+  expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({
+    uris: ['spotify:track:B', 'spotify:track:C', 'spotify:track:B'],
+    position_ms: 0,
+  });
+  expect((await history.read(day)).length).toBe(4);
+  for (const [index, name] of ['B', 'C', 'B'].entries()) {
+    listeners.get('player_state_changed')!({
+      paused: false,
+      position: 0,
+      context: { uri: null },
+      track_window: { current_track: track(name) },
+    });
+    poll.mockResolvedValue({
+      is_playing: true,
+      context: null,
+      item: track(name),
+      progress_ms: 100,
+    });
+    await app.refreshPlayback();
+    expect(app.playingIndex()).toBe(index + 1);
+  }
+  expect(app.selectedIndex()).toBeNull();
+  const plays = await history.read(day);
+  expect(plays.length).toBe(7);
+  expect(plays[6]).toMatchObject({
+    id: 'B',
+    sourceUri: 'spotify:playlist:source',
+    sourceName: 'Vocals',
+    artist: 'Vocalist',
+    album: 'Album',
+    artwork: 'cover',
+  });
+  expect(app.tracks().length).toBe(4);
+  const refresh = vi.spyOn(app.api, 'getPlaylists').mockResolvedValue(app.playlists());
+  checkControls()[4].click();
+  expect(app.daily()).toBeNull();
+  expect(app.historyView()).toBe(true);
+  await app.selectDay(day);
+  checkControls()[0].click();
+  fixture.detectChanges();
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(app.historyView()).toBe(false);
+  expect(app.daily()).toBeNull();
+  expect(fixture.nativeElement.querySelector('.track-label').textContent).toContain('Vocals');
+  expect(app.browserDeviceId()).toBe('browser');
+  const confirmLogout = vi.spyOn(window, 'confirm').mockReturnValue(true);
+  app.logout();
+  confirmLogout.mockRestore();
+  expect(app.username()).toBe('');
+  expect(app.history()).toBeNull();
+});
+
+it('follows the browser player and opens the current playlist from Home without starting a track', async () => {
+  const listeners = new Map<string, Function>();
+  const toggle = vi.fn();
+  const state = {
+    context: { uri: 'spotify:playlist:1' },
+    paused: false,
+    position: 1000,
+    track_window: {
+      current_track: { name: 'Let Down', uri: 'spotify:track:a', artists: [{ name: 'Radiohead' }] },
+    },
+  };
+  vi.stubGlobal('Spotify', {
+    Player: class {
+      addListener(name: string, listener: Function) {
+        listeners.set(name, listener);
+      }
+      connect() {
+        listeners.get('ready')!({ device_id: 'browser' });
+        return Promise.resolve(true);
+      }
+      activateElement = vi.fn();
+      togglePlay = toggle;
+      getCurrentState() {
+        return Promise.resolve({ ...state, paused: true });
+      }
+      disconnect() {}
+    },
+  });
+  const fixture = TestBed.createComponent(App);
+  await fixture.whenStable();
+  const app = fixture.componentInstance;
+  app.auth.connected.set(true);
+  await app.enableBrowserPlayer();
+  const playlist = { name: 'Vocals', id: '1', uri: state.context.uri };
+  app.playlists.set([playlist]);
+  listeners.get('player_state_changed')!(state);
+  fixture.detectChanges();
+  const button = fixture.nativeElement.querySelector('[aria-label="Pause"]');
+  expect(button).toBeTruthy();
+  expect(fixture.nativeElement.querySelector('.playlist-link').textContent).toContain(
+    'Vocals : Let Down : Radiohead',
+  );
+  button.click();
+  await fixture.whenStable();
+  expect(toggle).toHaveBeenCalledOnce();
+  expect(button.ariaLabel).toBe('Play');
+  vi.spyOn(app.api, 'getPlaybackState').mockResolvedValue({
+    context: state.context,
+    item: state.track_window.current_track,
+    device: { id: 'other' },
+    is_playing: true,
+  });
+  await app.refreshPlayback();
+  expect(app.browserPlaying()).toBe(false);
+  const load = vi
+    .spyOn(app.api, 'getPlaylistTracks')
+    .mockResolvedValue([state.track_window.current_track]);
+  fixture.nativeElement.querySelector('.playlist-link').click();
+  await fixture.whenStable();
+  expect(load).toHaveBeenCalledWith('1');
+  expect(app.selectedPlaylist()).toEqual(playlist);
+  expect(app.playingIndex()).toBe(0);
+  expect(toggle).toHaveBeenCalledOnce();
 });

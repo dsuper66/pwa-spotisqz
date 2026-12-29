@@ -10,13 +10,22 @@ import {
   viewChild,
 } from '@angular/core';
 
+import { DatePipe } from '@angular/common';
 import { SpotifyAuthService } from './spotify-auth.service';
 
-import { SpotifyApiService, SpotifyPlaylist, SpotifyTrack } from './spotify-api.service';
+import {
+  SpotifyApiService,
+  SpotifyPlaylist,
+  SpotifyTrack,
+  SpotifyItem,
+} from './spotify-api.service';
+
+import { ListeningHistory, localDay, Play } from './history';
 
 @Component({
   selector: 'app-root',
   standalone: true,
+  imports: [DatePipe],
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
@@ -24,6 +33,62 @@ export class App {
   // Obtain the shared authentication and Spotify API services.
   auth = inject(SpotifyAuthService);
   api = inject(SpotifyApiService);
+
+  username = signal('');
+  history = signal<ListeningHistory | null>(null);
+  historyError = signal('');
+  historyView = signal(false);
+  daily = signal<Play[] | null>(null);
+  inTracks = computed(() => !!this.selectedPlaylist() || !!this.daily());
+  private historyReady?: Promise<void>;
+
+  retryHistory() {
+    if (this.history()) this.historyError.set('');
+    else this.historyReady = this.openHistory();
+  }
+
+  async openHistory() {
+    this.historyError.set('');
+    try {
+      const { account, username } = await this.api.getProfile();
+      if (this.destroyed || !this.auth.connected()) return;
+      this.username.set(username);
+      const history = await ListeningHistory.open(account);
+      if (this.destroyed || !this.auth.connected()) history.close();
+      else this.history.set(history);
+    } catch {
+      this.historyError.set('Local history unavailable.');
+    }
+  }
+
+  showHistory() {
+    this.playlistRevision++;
+    this.playlistFailed.set(false);
+    this.clearSelection();
+    this.historyView.set(true);
+  }
+
+  async selectDay(day: string) {
+    const history = this.history();
+    if (!history) return;
+    const revision = ++this.playlistRevision;
+    this.loadingTracks.set(true);
+    try {
+      const entries = await history.read(day);
+      if (revision !== this.playlistRevision || history !== this.history() || !entries.length)
+        return;
+      this.daily.set(entries);
+      this.tracks.set(entries);
+      this.playlistStatus.set('');
+      const cursor = history.cursor();
+      this.playingIndex.set(cursor?.day === day ? cursor.index : null);
+      void this.refreshPlayback();
+    } catch {
+      if (revision === this.playlistRevision) this.playlistStatus.set('Unable to open this day.');
+    } finally {
+      if (revision === this.playlistRevision) this.loadingTracks.set(false);
+    }
+  }
 
   // Keep the intermediate playlist grid hidden during restoration.
   restoringDisplay = signal(true);
@@ -53,28 +118,86 @@ export class App {
   playingIndex = signal<number | null>(null);
   refreshingPlayback = signal(false);
 
+  // Navigation clears the grid selection, but playback belongs to the player.
+  browserPlaying = signal(false);
+  toggling = signal(false);
+  private current = signal<{ item: SpotifyItem; context?: string | null } | null>(null);
+  private currentSource = computed(() => {
+    const now = this.current();
+    if (!now) return;
+    const entry = this.history()?.cursor()?.entry;
+    const replay =
+      !now.context?.startsWith('spotify:album:') &&
+      entry &&
+      (entry.uri === now.item.uri || entry.uri === now.item.linked_from?.uri)
+        ? entry
+        : undefined;
+    const uri = now.context?.startsWith('spotify:playlist:') ? now.context : replay?.sourceUri;
+    if (!uri?.startsWith('spotify:playlist:')) return;
+    return (
+      this.playlists().find((p) => p.uri === uri) ?? {
+        uri,
+        id: uri.split(':')[2],
+        name: replay?.sourceName || 'Playlist',
+      }
+    );
+  });
+
+  nowPlaying = computed(() => {
+    const now = this.current();
+    if (!now) return '';
+    const { item } = now;
+    const track = this.trackLabel({ ...item, artist: item.artists?.map((a) => a.name).join(', ') });
+    const name = this.currentSource()?.name ?? item.album?.name;
+    return name ? name + ' : ' + track : track;
+  });
+
+  canJump = computed(() => {
+    const source = this.currentSource();
+    return (
+      !!source &&
+      source.uri !== this.selectedPlaylist()?.uri &&
+      !this.loadingTracks() &&
+      !this.restoringDisplay() &&
+      this.selectedIndex() === null
+    );
+  });
+
+  async jumpToPlaying() {
+    const source = this.currentSource();
+    if (!source || !this.canJump()) return;
+    this.historyView.set(false);
+    this.clearSelection();
+    await this.selectPlaylist(source);
+    if (this.selectedPlaylist()?.uri !== source.uri) return;
+    const item = this.current()?.item;
+    if (item && this.currentSource()?.uri === source.uri) {
+      const index = this.tracks().findIndex(
+        (t) => t.uri === item.uri || t.uri === item.linked_from?.uri,
+      );
+      this.playingIndex.set(index >= 0 ? index : null);
+      if (index >= 0)
+        requestAnimationFrame(() => {
+          if (this.selectedPlaylist()?.uri === source.uri)
+            this.trackGrid()?.nativeElement.children[index]?.scrollIntoView?.({ block: 'nearest' });
+        });
+    }
+  }
+
   trackLabel(track: SpotifyTrack): string {
     return track.artist ? track.name + ' : ' + track.artist : track.name;
   }
 
   trackSummary = computed(() => {
-    const playlist = this.selectedPlaylist();
-    if (!playlist) return '';
+    const name = this.daily()?.[0].day ?? this.selectedPlaylist()?.name;
+    if (!name) return '';
     const tracks = this.tracks();
     // Show the tapped track immediately, then follow confirmed playback.
     const index = this.selectedIndex() ?? this.playingIndex();
     if (index === null || !tracks[index]) {
-      return playlist.name + ' · ' + tracks.length + (tracks.length === 1 ? ' track' : ' tracks');
+      return name + ' · ' + tracks.length + (tracks.length === 1 ? ' track' : ' tracks');
     }
-    return (
-      playlist.name +
-      ' ' +
-      (index + 1) +
-      '/' +
-      tracks.length +
-      ' : ' +
-      this.trackLabel(tracks[index])
-    );
+    return name + ' ' + (index + 1) + '/' + tracks.length + ' : ' + this.trackLabel(tracks[index]);
   });
 
   // Find the grid element marked #trackGrid in the HTML.
@@ -86,7 +209,11 @@ export class App {
   // Fit all tracks when possible, but stop tiles becoming too small.
   gridColumns = computed(() => {
     // The same grid displays either playlists or their tracks.
-    const count = this.selectedPlaylist() === null ? this.playlists().length : this.tracks().length;
+    const count = this.inTracks()
+      ? this.tracks().length
+      : this.historyView()
+        ? (this.history()?.days().length ?? 0)
+        : this.playlists().length;
 
     const { width, height } = this.gridSize();
     const gap = 2; // Must match the CSS gap.
@@ -148,6 +275,7 @@ export class App {
     // Stop the timer when Angular destroys this component.
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
+      this.history()?.close();
       window.clearTimeout(this.retryTimer);
       window.clearInterval(timer);
 
@@ -188,6 +316,7 @@ export class App {
         return;
       }
 
+      if (!this.history()) this.historyReady = this.openHistory();
       // Prepare the browser player while the playlists are loading.
       // Tapping a track will still provide the interaction needed for audio.
       void this.enableBrowserPlayer();
@@ -241,7 +370,7 @@ export class App {
   // LOAD TRACKS FOR PLAYLIST
   async selectPlaylist(playlist: SpotifyPlaylist): Promise<void> {
     // Ignore a late Home refresh if the user has already opened another playlist.
-    this.playlistRevision++;
+    const revision = ++this.playlistRevision;
     this.playlistFailed.set(false);
     this.playlistStatus.set(`Loading tracks from ${playlist.name}…`);
 
@@ -256,7 +385,7 @@ export class App {
 
     try {
       const tracks = await this.api.getPlaylistTracks(playlist.id);
-      if (!this.auth.connected()) return;
+      if (revision !== this.playlistRevision || !this.auth.connected()) return;
 
       // Updating the signal causes Angular to redraw the grid.
       this.tracks.set(tracks);
@@ -269,9 +398,10 @@ export class App {
       this.playlistStatus.set(tracks.length ? '' : 'No playable tracks.');
       void this.refreshPlayback();
     } catch (error) {
+      if (revision !== this.playlistRevision) return;
       this.playlistStatus.set(String(error));
     } finally {
-      this.loadingTracks.set(false);
+      if (revision === this.playlistRevision) this.loadingTracks.set(false);
     }
   }
 
@@ -298,7 +428,7 @@ export class App {
     this.startingPlayback.set(true);
 
     try {
-      await this.startTrack(track);
+      await this.startTrack(track, index);
     } finally {
       this.startingPlayback.set(false);
     }
@@ -323,15 +453,94 @@ export class App {
     this.playingIndex.set(index < 0 ? null : index);
   }
 
+  // Observe actual playback on every screen. Clicks only request playback.
+  private async observe(
+    context: string | null | undefined,
+    item: SpotifyItem | null,
+    playing: boolean,
+    position: number | null,
+  ) {
+    this.current.set(item ? { context, item } : null);
+    const daily = this.daily();
+    if (!daily) this.applyPlayback(context, item?.uri, item?.linked_from?.uri ?? undefined);
+    else this.playbackRevision++;
+    if (!item?.uri?.startsWith('spotify:track:')) {
+      if (daily) this.playingIndex.set(null);
+      return;
+    }
+    const playedAt = Date.now();
+    const sourceUri = context?.match(/^spotify:(playlist|album):/) ? context : undefined;
+    const sourceName =
+      this.playlists().find((p) => p.uri === sourceUri)?.name ??
+      (sourceUri && sourceUri === item.album?.uri ? item.album?.name : undefined);
+    await this.historyReady;
+    const history = this.history();
+    if (!history || !this.auth.connected()) return;
+    try {
+      await history.observe({
+        track: {
+          uri: item.uri,
+          id: item.id || item.uri.split(':')[2],
+          name: item.name,
+          artist: item.artists?.map((a) => a.name).join(', '),
+          album: item.album?.name,
+          albumUri: item.album?.uri,
+          artwork: item.album?.images?.[0]?.url,
+          playedAt,
+          day: localDay(playedAt),
+          sourceUri,
+          sourceName,
+        },
+        position,
+        playing,
+        duration: item.duration_ms,
+        uid: item.uid,
+        original: item.linked_from?.uri ?? undefined,
+      });
+      const current = history.cursor();
+      if (!daily) {
+        // A URI queue has no Spotify context. Highlight its original playlist
+        // when opened, without changing the active daily queue.
+        if (
+          current &&
+          this.selectedPlaylist()?.uri === current.entry.sourceUri &&
+          this.selectedPlaylist() &&
+          this.current()?.item === item &&
+          this.selectedIndex() === null
+        ) {
+          this.applyPlayback(current.entry.sourceUri, item.uri, item.linked_from?.uri ?? undefined);
+        }
+        return;
+      }
+      if (this.daily() !== daily) return;
+      const index = current?.day === daily[0].day ? current.index : null;
+      this.playingIndex.set(index);
+      if (index !== null && this.selectedIndex() === index) this.selectedIndex.set(null);
+    } catch {
+      if (history === this.history()) this.historyError.set('Could not save local history.');
+    }
+  }
+
   async refreshPlayback() {
-    if (this.refreshingPlayback() || !this.selectedPlaylist() || !this.auth.connected()) return;
+    if (this.refreshingPlayback() || !this.auth.connected()) return;
     this.refreshingPlayback.set(true);
     const revision = this.playbackRevision;
     try {
       const state = await this.api.getPlaybackState();
       // A delayed response must never overwrite a newer SDK event or tap.
       if (revision === this.playbackRevision) {
-        this.applyPlayback(state?.context?.uri, state?.item?.uri, state?.item?.linked_from?.uri);
+        // The account-wide poll can report a different Spotify device.
+        if (!state || state.device?.id) {
+          this.browserPlaying.set(
+            !!state?.is_playing && state.device?.id === this.browserDeviceId(),
+          );
+        }
+        await this.observe(
+          state?.context?.uri,
+          state?.item ?? null,
+          !!state?.is_playing,
+          state?.progress_ms ?? null,
+        );
       }
     } catch {
       // Keep the last highlight during transient polling failures.
@@ -342,11 +551,14 @@ export class App {
 
   // Return to the playlist list without stopping Spotify playback.
   showPlaylists(): void {
+    this.loadingTracks.set(false);
+    this.historyView.set(false);
     this.clearSelection();
     void this.loadPlaylists();
   }
 
   private clearSelection() {
+    this.daily.set(null);
     sessionStorage.removeItem('spotify-selected-playlist');
     this.playlistStatus.set('');
     this.playbackRevision++;
@@ -369,12 +581,20 @@ export class App {
     window.clearTimeout(this.retryTimer);
     const old = this.browserPlayer;
     this.browserPlayer = null;
+    this.browserPlaying.set(false);
     this.browserDeviceId.set(null);
     old?.disconnect();
   }
 
   logout() {
+    if (!window.confirm('Log out of SpotiSqz? This will disconnect the browser player.')) return;
+    this.username.set('');
     this.auth.logout();
+    this.current.set(null);
+    this.history()?.close();
+    this.history.set(null);
+    this.historyView.set(false);
+    this.historyError.set('');
     this.releasePlayer();
     this.clearSelection();
     this.playlists.set([]);
@@ -475,12 +695,20 @@ export class App {
       });
 
       player.addListener('player_state_changed', (state) => {
-        if (player !== this.browserPlayer || !state || state.loading) return;
+        if (player !== this.browserPlayer || state?.loading) return;
+        this.browserPlaying.set(state?.paused === false);
+        if (!state) {
+          this.playbackRevision++;
+          this.current.set(null);
+          this.playingIndex.set(null);
+          return;
+        }
         const current = state.track_window.current_track;
-        this.applyPlayback(
+        void this.observe(
           state.context?.uri,
-          current?.uri,
-          current?.linked_from?.uri ?? undefined,
+          current,
+          state.paused === false,
+          state.position ?? null,
         );
       });
 
@@ -541,17 +769,20 @@ export class App {
     }
   }
 
-  private async startTrack(track: SpotifyTrack) {
+  private async startTrack(track: SpotifyTrack, index: number) {
     const player = this.browserPlayer;
     const deviceId = this.browserDeviceId();
     const playlist = this.selectedPlaylist();
-    if (!player || !deviceId || !playlist) return;
+    const entries = this.daily();
+    if (!player || !deviceId || (!playlist && !entries)) return;
+    let undo: (() => void) | undefined;
     this.browserPlayerStatus.set('');
     try {
       // Invoke this directly from the button click, before any network wait.
       // This supplies the user interaction iOS requires for audio.
       await player.activateElement();
 
+      if (entries) undo = this.history()?.startQueue(entries, index);
       const response = await this.auth.request(
         `https://api.spotify.com/v1/me/player/play?device_id=${encodeURIComponent(deviceId)}`,
         {
@@ -560,17 +791,12 @@ export class App {
             'Content-Type': 'application/json',
           },
 
-          body: JSON.stringify({
-            // Keep this playlist as the queue for subsequent playback.
-            context_uri: playlist.uri,
-
-            // Identify the chosen track by URI.
-            // Filtering unavailable tracks can change our grid's numeric positions.
-            offset: { uri: track.uri },
-
-            // Start the chosen track at the beginning.
-            position_ms: 0,
-          }),
+          // URI lists have no playlist offset. Slice by position to keep repeated plays.
+          body: JSON.stringify(
+            entries
+              ? { uris: entries.slice(index).map((entry) => entry.uri), position_ms: 0 }
+              : { context_uri: playlist!.uri, offset: { uri: track.uri }, position_ms: 0 },
+          ),
         },
       );
 
@@ -583,32 +809,31 @@ export class App {
         throw new Error(`Playback failed (${response.status}). Tap the track to retry.`);
       }
     } catch (error) {
+      undo?.();
       this.browserPlayerStatus.set(String(error));
     }
   }
 
-  // Explicit resume also gives iOS a direct user interaction.
-  async resumeBrowserAudio(): Promise<void> {
+  // Ask the SDK to toggle its actual state, even if the icon is one event behind.
+  async togglePlayback() {
     const player = this.browserPlayer;
-    if (!player) return;
-
+    if (!player || this.toggling()) return;
+    this.toggling.set(true);
+    this.playbackRevision++;
     try {
       await player.activateElement();
-      await player.resume();
+      if (player !== this.browserPlayer) return;
+      await player.togglePlay();
+      if (player !== this.browserPlayer) return;
       this.browserPlayerStatus.set('');
+      const revision = this.playbackRevision;
+      const state = await player.getCurrentState();
+      if (state && player === this.browserPlayer && revision === this.playbackRevision)
+        this.browserPlaying.set(!state.paused);
     } catch (error) {
-      this.browserPlayerStatus.set(String(error));
-    }
-  }
-
-  async pauseBrowserAudio(): Promise<void> {
-    if (!this.browserPlayer) return;
-
-    try {
-      await this.browserPlayer.pause();
-      this.browserPlayerStatus.set('');
-    } catch (error) {
-      this.browserPlayerStatus.set(String(error));
+      if (player === this.browserPlayer) this.browserPlayerStatus.set(String(error));
+    } finally {
+      this.toggling.set(false);
     }
   }
 

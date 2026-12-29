@@ -83,6 +83,10 @@
 }
 
 .playback-controls button {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  padding: 0;
   width: 48px;
   min-height: 44px;
   font-size: 22px;
@@ -99,8 +103,18 @@ p {
   margin-bottom: 4px;
 }
 
-:host > .logout {
-  align-self: flex-end;
+.playlist-link {
+  display: block;
+  width: 100%;
+  padding: 3px 0;
+  border: 0;
+  background: transparent;
+  color: #174e77;
+  font: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Keep the grid stationary when track titles change. */
@@ -114,4 +128,29 @@ p {
   overflow: hidden;
   text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
+}
+
+/* Allow four lines for the date and count even at the minimum tile size. */
+.day-square {
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Reserve the first line for the play time, even when the title clips. */
+.history-track {
+  flex-direction: column;
+  justify-content: flex-start;
+}
+
+.history-track time {
+  flex: none;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.history-track .track-label {
+  min-height: 0;
+  width: 100%;
+  line-height: 1.05;
 }

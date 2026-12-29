@@ -18,7 +18,12 @@ interface PlaylistPage {
 
 // The information Spotify returns about a track or episode.
 // We only declare the fields we currently need.
-interface SpotifyItem {
+export interface SpotifyItem {
+  id?: string | null;
+  album?: { name: string; uri?: string; images?: { url: string }[] };
+  duration_ms?: number;
+  linked_from?: { uri: string | null };
+  uid?: string;
   artists?: { name: string }[];
   name: string;
   uri: string;
@@ -51,19 +56,27 @@ export interface SpotifyTrack {
 // Only the playback fields we currently need.
 // Context and item can be absent, for example during an advert.
 export interface SpotifyPlaybackState {
+  device?: { id: string | null };
   is_playing: boolean;
   context: { uri: string } | null;
-  item: {
-    name: string;
-    uri: string;
-    linked_from?: { uri: string };
-  } | null;
+  progress_ms?: number | null;
+  item: SpotifyItem | null;
 }
 
 @Injectable({ providedIn: 'root' })
 export class SpotifyApiService {
   // Obtain the authentication service so we can use its access token.
   private auth = inject(SpotifyAuthService);
+
+  async getProfile(): Promise<{ account: string; username: string }> {
+    const response = await this.auth.request('https://api.spotify.com/v1/me');
+    if (!response.ok) throw new Error('Spotify account unavailable');
+    const user = await response.json();
+    return {
+      account: user.account_id || user.id,
+      username: user.display_name?.trim() || user.id || user.account_id,
+    };
+  }
 
   // Return a Promise because retrieving playlists takes time.
   // The Promise eventually supplies the complete playlist array.
@@ -133,7 +146,10 @@ export class SpotifyApiService {
 
         tracks.push({
           name: item.name,
-          artist: item.artists?.map((artist) => artist.name).filter(Boolean).join(', '),
+          artist: item.artists
+            ?.map((artist) => artist.name)
+            .filter(Boolean)
+            .join(', '),
           uri: item.uri,
         });
       }

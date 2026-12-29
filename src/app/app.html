@@ -3,6 +3,12 @@
     <p>{{ auth.status() }}</p>
   }
   @if (auth.connected()) {
+    @if (historyError()) {
+      <p>
+        {{ historyError() }}
+        <button (click)="retryHistory()">{{ history() ? 'Dismiss' : 'Retry' }}</button>
+      </p>
+    }
     @if (playlistStatus()) {
       <p>{{ playlistStatus() }}</p>
     }
@@ -23,41 +29,123 @@
   @if (!browserDeviceId() && !browserPlayerLoading()) {
     <button (click)="reconnect()">Reconnect player</button>
   }
-  @if (selectedPlaylist()) {
-    <nav class="playback-controls" aria-label="Playback">
-      <button aria-label="Home" (click)="showPlaylists()">⌂</button>
-      <button
-        aria-label="Previous"
-        (click)="previousBrowserTrack()"
-        [disabled]="!browserDeviceId()"
+  <nav class="playback-controls" aria-label="Playback">
+    <button aria-label="Home" (click)="showPlaylists()">⌂</button>
+    <button aria-label="Previous" (click)="previousBrowserTrack()" [disabled]="!browserDeviceId()">
+      ⏮︎
+    </button>
+    <button
+      [attr.aria-label]="browserPlaying() ? 'Pause' : 'Play'"
+      (click)="togglePlayback()"
+      [disabled]="!browserDeviceId() || toggling() || startingPlayback()"
+    >
+      {{ browserPlaying() ? '⏸︎' : '▶︎' }}
+    </button>
+    <button aria-label="Next" (click)="nextBrowserTrack()" [disabled]="!browserDeviceId()">
+      ⏭︎
+    </button>
+    <button
+      aria-label="History"
+      title="History"
+      (click)="showHistory()"
+      [disabled]="loadingTracks() || restoringDisplay()"
+    >
+      <svg
+        aria-hidden="true"
+        width="23"
+        height="23"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
       >
-        ⏮︎
-      </button>
-      <button aria-label="Play" (click)="resumeBrowserAudio()" [disabled]="!browserDeviceId()">
-        ▶︎
-      </button>
-      <button aria-label="Pause" (click)="pauseBrowserAudio()" [disabled]="!browserDeviceId()">
-        ⏸︎
-      </button>
-      <button aria-label="Next" (click)="nextBrowserTrack()" [disabled]="!browserDeviceId()">
-        ⏭︎
-      </button>
-    </nav>
+        <path d="M3 4v6h6 M3.3 10a9 9 0 1 1 2 8" />
+        <path d="M12 7v5l3 2" />
+      </svg>
+    </button>
+    <button class="logout" aria-label="Logout" title="Logout" (click)="logout()">
+      <svg
+        aria-hidden="true"
+        width="23"
+        height="23"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      >
+        <path d="M10 3H4v18h6 M9 12h12 M16 7l5 5-5 5" />
+      </svg>
+    </button>
+  </nav>
+  @if (
+    !inTracks() &&
+    !historyView() &&
+    !nowPlaying() &&
+    username() &&
+    !restoringDisplay() &&
+    !playlistFailed()
+  ) {
+    <div class="track-summary" aria-live="polite">
+      user:{{ username() }} · playlists:{{ playlists().length }}
+    </div>
+  }
+  @if (nowPlaying() && (!inTracks() || (canJump() && playingIndex() === null))) {
+    <div class="track-summary" aria-live="polite">
+      @if (canJump()) {
+        <button class="playlist-link" (click)="jumpToPlaying()" title="Open playing playlist">
+          ↗ {{ nowPlaying() }}
+        </button>
+      } @else {
+        {{ nowPlaying() }}
+      }
+    </div>
+  }
+  @if (inTracks()) {
     <div class="track-summary" aria-live="polite" [title]="trackSummary()">
-      {{ trackSummary() }}
+      @if (daily() && playingIndex() !== null && canJump()) {
+        <button class="playlist-link" (click)="jumpToPlaying()" title="Open original playlist">
+          ↗ {{ trackSummary() }}
+        </button>
+      } @else {
+        {{ trackSummary() }}
+      }
     </div>
   } @else {
-    <button class="logout" (click)="logout()">Logout</button>
+    @if (historyView() && !historyError()) {
+      @if (!history()) {
+        <p>Opening history…</p>
+      } @else if (!history()?.days()?.length) {
+        <p>No plays recorded on this device yet.</p>
+      }
+    }
   }
 
   @if (!restoringDisplay()) {
     <div
+      [attr.aria-label]="inTracks() ? 'Tracks' : historyView() ? 'Listening history' : 'Playlists'"
+      role="group"
       #trackGrid
       class="track-grid"
       [style.grid-template-columns]="'repeat(' + gridColumns() + ', minmax(0, 1fr))'"
       [style.grid-auto-rows.px]="gridTileHeight()"
     >
-      @if (!selectedPlaylist()) {
+      @if (historyView() && !daily()) {
+        @for (day of history()?.days(); track day.day) {
+          <button
+            class="track-square day-square"
+            (click)="selectDay(day.day)"
+            [disabled]="loadingTracks()"
+          >
+            <span class="track-label"
+              >{{ day.day }}<br />{{ day.count }} {{ day.count === 1 ? 'play' : 'plays' }}</span
+            >
+          </button>
+        }
+      } @else if (!inTracks()) {
         @for (playlist of playlists(); track playlist.id) {
           <button
             class="track-square"
@@ -71,6 +159,7 @@
         @for (track of tracks(); track $index) {
           <button
             class="track-square"
+            [class.history-track]="daily() !== null"
             [class.playing]="playingIndex() === $index"
             [class.selected]="selectedIndex() === $index"
             [attr.aria-current]="playingIndex() === $index ? 'true' : null"
@@ -78,6 +167,9 @@
             [disabled]="startingPlayback() || !browserDeviceId()"
             (click)="playTrack($index)"
           >
+            @if (daily(); as entries) {
+              <time>{{ entries[$index].playedAt | date: 'HH:mm' }}</time>
+            }
             <span class="track-label">{{ trackLabel(track) }}</span>
           </button>
         }
