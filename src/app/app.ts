@@ -53,6 +53,30 @@ export class App {
   playingIndex = signal<number | null>(null);
   refreshingPlayback = signal(false);
 
+  trackLabel(track: SpotifyTrack): string {
+    return track.artist ? track.name + ' : ' + track.artist : track.name;
+  }
+
+  trackSummary = computed(() => {
+    const playlist = this.selectedPlaylist();
+    if (!playlist) return '';
+    const tracks = this.tracks();
+    // Show the tapped track immediately, then follow confirmed playback.
+    const index = this.selectedIndex() ?? this.playingIndex();
+    if (index === null || !tracks[index]) {
+      return playlist.name + ' · ' + tracks.length + (tracks.length === 1 ? ' track' : ' tracks');
+    }
+    return (
+      playlist.name +
+      ' ' +
+      (index + 1) +
+      '/' +
+      tracks.length +
+      ' : ' +
+      this.trackLabel(tracks[index])
+    );
+  });
+
   // Find the grid element marked #trackGrid in the HTML.
   trackGrid = viewChild<ElementRef<HTMLDivElement>>('trackGrid');
 
@@ -184,14 +208,17 @@ export class App {
   }
 
   // LOAD PLAYLISTS
+  private playlistRevision = 0;
+
   async loadPlaylists(): Promise<void> {
+    const revision = ++this.playlistRevision;
     this.playlistFailed.set(false);
-    this.playlistStatus.set('Loading playlists…');
+    if (!this.playlists().length) this.playlistStatus.set('Loading playlists…');
 
     try {
       // Retrieve all pages, then update the displayed list.
       const playlists = await this.api.getPlaylists();
-      if (!this.auth.connected()) return;
+      if (revision !== this.playlistRevision || !this.auth.connected()) return;
 
       // Sort alphabetically, ignoring differences in case.
       this.playlists.set(
@@ -205,6 +232,7 @@ export class App {
 
       this.playlistStatus.set(playlists.length ? '' : 'No playlists found.');
     } catch (error) {
+      if (revision !== this.playlistRevision || !this.auth.connected()) return;
       this.playlistFailed.set(true);
       this.playlistStatus.set(String(error));
     }
@@ -212,6 +240,9 @@ export class App {
 
   // LOAD TRACKS FOR PLAYLIST
   async selectPlaylist(playlist: SpotifyPlaylist): Promise<void> {
+    // Ignore a late Home refresh if the user has already opened another playlist.
+    this.playlistRevision++;
+    this.playlistFailed.set(false);
     this.playlistStatus.set(`Loading tracks from ${playlist.name}…`);
 
     // Clear the previous playback context while loading.
@@ -311,7 +342,11 @@ export class App {
 
   // Return to the playlist list without stopping Spotify playback.
   showPlaylists(): void {
-    // Returning to playlists should also be remembered.
+    this.clearSelection();
+    void this.loadPlaylists();
+  }
+
+  private clearSelection() {
     sessionStorage.removeItem('spotify-selected-playlist');
     this.playlistStatus.set('');
     this.playbackRevision++;
@@ -341,7 +376,7 @@ export class App {
   logout() {
     this.auth.logout();
     this.releasePlayer();
-    this.showPlaylists();
+    this.clearSelection();
     this.playlists.set([]);
     this.playlistFailed.set(false);
     this.browserPlayerStatus.set('');

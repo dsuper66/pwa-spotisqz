@@ -19,6 +19,7 @@ interface PlaylistPage {
 // The information Spotify returns about a track or episode.
 // We only declare the fields we currently need.
 interface SpotifyItem {
+  artists?: { name: string }[];
   name: string;
   uri: string;
 
@@ -42,6 +43,7 @@ interface PlaylistItemsPage {
 
 // One square in our track grid.
 export interface SpotifyTrack {
+  artist?: string;
   name: string;
   uri: string | null;
 }
@@ -131,6 +133,7 @@ export class SpotifyApiService {
 
         tracks.push({
           name: item.name,
+          artist: item.artists?.map((artist) => artist.name).filter(Boolean).join(', '),
           uri: item.uri,
         });
       }

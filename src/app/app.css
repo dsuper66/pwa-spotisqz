@@ -79,7 +79,7 @@
   display: flex;
   justify-content: center;
   gap: 4px;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
 }
 
 .playback-controls button {
@@ -101,4 +101,17 @@ p {
 
 :host > .logout {
   align-self: flex-end;
+}
+
+/* Keep the grid stationary when track titles change. */
+.track-summary {
+  flex: none;
+  margin-bottom: 5px;
+  font-size: 13px;
+  line-height: 18px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }

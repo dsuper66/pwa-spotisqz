@@ -43,6 +43,9 @@
         ⏭︎
       </button>
     </nav>
+    <div class="track-summary" aria-live="polite" [title]="trackSummary()">
+      {{ trackSummary() }}
+    </div>
   } @else {
     <button class="logout" (click)="logout()">Logout</button>
   }
@@ -75,7 +78,7 @@
             [disabled]="startingPlayback() || !browserDeviceId()"
             (click)="playTrack($index)"
           >
-            <span class="track-label">{{ track.name }}</span>
+            <span class="track-label">{{ trackLabel(track) }}</span>
           </button>
         }
       }

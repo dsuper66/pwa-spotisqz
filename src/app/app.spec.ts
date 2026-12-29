@@ -127,6 +127,16 @@ it('uses the browser queue and accepts confirmation from the SDK', async () => {
   });
   expect(app.playingIndex()).toBe(0);
   expect(app.selectedIndex()).toBeNull();
+  const updated = { id: '2', name: 'New playlist', uri: 'new' };
+  const refresh = vi.spyOn(app.api, 'getPlaylists').mockResolvedValue([updated]);
+  fixture.detectChanges();
+  fixture.nativeElement.querySelector('[aria-label="Home"]').click();
+  expect(app.selectedPlaylist()).toBeNull();
+  await fixture.whenStable();
+  expect(refresh).toHaveBeenCalledOnce();
+  expect(app.playlists()).toEqual([updated]);
+  expect(app.browserDeviceId()).toBe('browser');
+
   listeners.get('not_ready')!();
   expect(app.browserDeviceId()).toBeNull();
   app.reconnect();
@@ -220,4 +230,36 @@ it('logs out from the playlist grid and ignores a late token renewal', async () 
   expect(app.playlists()).toEqual([]);
   expect(sessionStorage.length).toBe(0);
   expect(fixture.nativeElement.textContent.trim()).toBe('Connect Spotify');
+});
+
+it('numbers playable tracks and shows artist credits in the grid and summary', async () => {
+  const fixture = TestBed.createComponent(App);
+  await fixture.whenStable();
+  const app = fixture.componentInstance;
+  app.auth.connected.set(true);
+  vi.spyOn(app.api, 'getPlaybackState').mockResolvedValue(null);
+  vi.spyOn(app.auth, 'request').mockResolvedValue(
+    Response.json({
+      items: [
+        { item: { is_playable: false } },
+        { item: { name: 'Intro', uri: 'a' } },
+        { item: { name: 'Let Down', uri: 'b', artists: [{ name: 'Radiohead' }] } },
+      ],
+      next: null,
+    }),
+  );
+  await app.selectPlaylist({ id: '1', name: 'vocals', uri: 'list' });
+  fixture.detectChanges();
+  const labels = fixture.nativeElement.querySelectorAll('.track-label');
+  expect(labels[0].textContent).toBe('Intro');
+  expect(labels[1].textContent).toBe('Let Down : Radiohead');
+  app.selectedIndex.set(1);
+  expect(app.trackSummary()).toBe('vocals 2/2 : Let Down : Radiohead');
+  app.applyPlayback('list', 'b');
+  fixture.detectChanges();
+  expect(fixture.nativeElement.querySelector('.track-summary').textContent.trim()).toBe(
+    app.trackSummary(),
+  );
+  app.applyPlayback('list', 'a');
+  expect(app.trackSummary()).toBe('vocals 1/2 : Intro');
 });
