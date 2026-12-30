@@ -474,7 +474,7 @@ export class App {
   // Select the tapped track, then play it through our browser player.
   private pendingPlay?: { index: number; expires: number };
 
-  async playTrack(index: number, retry = false): Promise<void> {
+  async playTrack(index: number, retryUntil?: number): Promise<void> {
     const track = this.tracks()[index];
 
     if (!track || this.startingPlayback()) return;
@@ -496,7 +496,7 @@ export class App {
     this.startingPlayback.set(true);
 
     try {
-      await this.startTrack(track, index, retry);
+      await this.startTrack(track, index, retryUntil);
     } finally {
       this.startingPlayback.set(false);
     }
@@ -821,7 +821,7 @@ export class App {
 
       this.browserPlayer = player;
 
-      player.addListener('ready', ({ device_id }) => {
+      player.addListener('ready', async ({ device_id }) => {
         if (player !== this.browserPlayer) return;
         this.finishStartup();
         this.cancelRetry();
@@ -835,7 +835,7 @@ export class App {
         if (pending && this.auth.connected()) {
           if (Date.now() < pending.expires && document.visibilityState === 'visible') {
             this.log.record('Retrying play on replacement device');
-            void this.playTrack(pending.index, true);
+            await this.playTrack(pending.index, pending.expires);
           } else {
             this.log.record('Play retry expired or app hidden');
             this.browserPlayerStatus.set('Player ready. Tap the track again.');
@@ -936,7 +936,58 @@ export class App {
     }
   }
 
-  private async startTrack(track: SpotifyTrack, index: number, retry: boolean) {
+  // SDK readiness and Web API device registration can arrive separately.
+  // Only transfer after a user-requested play failed on the old device.
+  private async prepareReplacement(deviceId: string, valid: () => boolean) {
+    let transferred = false;
+    const delays = [0, 500, 1000, 2000, 3000];
+    for (const delay of delays) {
+      if (delay) await new Promise((resolve) => window.setTimeout(resolve, delay));
+      if (!valid()) return false;
+      const response = await this.auth.request('https://api.spotify.com/v1/me/player/devices');
+      if (!response.ok) {
+        this.log.record('Device check HTTP ' + response.status);
+        return false;
+      }
+      const {
+        devices,
+      }: { devices: { id: string | null; is_active: boolean; is_restricted: boolean }[] } =
+        await response.json();
+      if (!valid()) return false;
+      const device = devices.find((d) => d.id === deviceId);
+      if (!device) {
+        this.log.record('Replacement missing from Spotify devices');
+        continue;
+      }
+      if (device.is_restricted) {
+        this.log.record('Replacement device restricted');
+        return false;
+      }
+      if (device.is_active) {
+        this.log.record('Replacement device active');
+        return true;
+      }
+      this.log.record('Replacement device listed but inactive');
+      // A paused device may stay inactive after a successful transfer.
+      if (transferred) return true;
+      const transfer = await this.auth.request('https://api.spotify.com/v1/me/player', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device_ids: [deviceId], play: false }),
+      });
+      this.log.record('Transfer HTTP ' + transfer.status);
+      if (!transfer.ok) return false;
+      transferred = true;
+      if (delay === delays.at(-1)) {
+        await new Promise((resolve) => window.setTimeout(resolve, 500));
+        return valid();
+      }
+    }
+    return false;
+  }
+
+  private async startTrack(track: SpotifyTrack, index: number, retryUntil?: number) {
+    const retry = retryUntil !== undefined;
     const player = this.browserPlayer;
     const deviceId = this.browserDeviceId();
     const playlist = this.selectedPlaylist();
@@ -951,6 +1002,25 @@ export class App {
       await player.activateElement();
 
       if (player !== this.browserPlayer || this.tracks()[index] !== track) return;
+      if (retryUntil !== undefined) {
+        const valid = () =>
+          player === this.browserPlayer &&
+          this.browserDeviceId() === deviceId &&
+          this.tracks()[index] === track &&
+          this.auth.connected() &&
+          document.visibilityState === 'visible' &&
+          Date.now() < retryUntil;
+        this.browserPlayerStatus.set('Checking Spotify device…');
+        const ready = await this.prepareReplacement(deviceId, valid);
+        if (!valid()) {
+          this.log.record('Cancelled stale play retry');
+          if (this.browserPlayerStatus() === 'Checking Spotify device…')
+            this.browserPlayerStatus.set('');
+          return;
+        }
+        if (!ready) throw new Error('Replacement device unavailable');
+        this.browserPlayerStatus.set('');
+      }
       this.log.record('Audio activated · sending play request');
       if (entries) undo = this.history()?.startQueue(entries, index);
       const response = await this.auth.request(
@@ -972,6 +1042,18 @@ export class App {
 
       this.log.record('Play request HTTP ' + response.status);
       if (!response.ok) {
+        if (response.status === 404) {
+          // Never store Spotify's raw message, which can contain identifiers.
+          const body = await response.json().catch(() => null);
+          const reason = body?.error?.reason;
+          const message = body?.error?.message;
+          const deviceError =
+            reason === 'NO_ACTIVE_DEVICE' ||
+            (typeof message === 'string' && /device/i.test(message));
+          this.log.record(
+            deviceError ? 'Play 404: device error' : 'Play 404: unspecified resource',
+          );
+        }
         if (response.status === 404 && !retry && player === this.browserPlayer) {
           // The SDK can still report ready after Spotify has dropped the device.
           // Retry only this explicit rejection, never an ambiguous network failure.
@@ -988,9 +1070,13 @@ export class App {
       this.log.record(retry ? 'Play retry failed' : 'Playback request failed');
       undo?.();
       if (player !== this.browserPlayer || this.tracks()[index] !== track) return;
-      this.browserPlayerStatus.set(
-        retry ? 'Could not restart playback. Tap the track again.' : String(error),
-      );
+      if (retry) {
+        this.browserDeviceId.set(null);
+        this.offerReload.set(true);
+        this.browserPlayerStatus.set('Playback retry failed. Reconnect or reload the app.');
+      } else {
+        this.browserPlayerStatus.set(String(error));
+      }
     }
   }
 

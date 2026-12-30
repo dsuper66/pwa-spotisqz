@@ -613,7 +613,7 @@ it('preserves bounded diagnostics across reloads without copying token or API de
   expect(new ConnectionLog().lines()).toEqual([]);
 });
 
-it.each(['success', 'second 404', 'home', 'expired'])(
+it.each(['success', 'second 404', 'home', 'expired', 'inactive', 'restricted'])(
   'handles a stale device after wake: %s',
   async (outcome) => {
     const fixture = TestBed.createComponent(App);
@@ -639,8 +639,31 @@ it.each(['success', 'second 404', 'home', 'expired'])(
     app.tracks.set([{ name: 'A', uri: 'spotify:track:a' }]);
     const request = vi
       .spyOn(app.auth, 'request')
-      .mockResolvedValueOnce(new Response(null, { status: 404 }))
-      .mockResolvedValueOnce(new Response(null, { status: outcome === 'second 404' ? 404 : 204 }));
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: { reason: 'NO_ACTIVE_DEVICE', message: 'private details' } },
+          { status: 404 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        Response.json({
+          devices: [
+            {
+              id: 'new',
+              is_active: outcome !== 'inactive',
+              is_restricted: outcome === 'restricted',
+            },
+          ],
+        }),
+      );
+    if (outcome === 'inactive') {
+      request
+        .mockResolvedValueOnce(new Response(null, { status: 204 }))
+        .mockResolvedValueOnce(Response.json({ devices: [{ id: 'new', is_active: true }] }));
+    }
+    request.mockResolvedValueOnce(
+      new Response(null, { status: outcome === 'second 404' ? 404 : 204 }),
+    );
     await app.playTrack(0);
     expect(ready).toHaveLength(2);
     if (outcome === 'home') {
@@ -648,18 +671,31 @@ it.each(['success', 'second 404', 'home', 'expired'])(
       app.showPlaylists();
     }
     if (outcome === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 30000);
-    ready[1]({ device_id: 'new' });
+    await ready[1]({ device_id: 'new' });
     await fixture.whenStable();
     if (outcome === 'expired') vi.mocked(Date.now).mockRestore();
     if (outcome === 'home' || outcome === 'expired') {
       expect(request).toHaveBeenCalledTimes(1);
       return;
     }
-    expect(request).toHaveBeenCalledTimes(2);
-    expect(request.mock.calls[1][0]).toContain('device_id=new');
-    expect(request.mock.calls[1][1]?.body).toBe(request.mock.calls[0][1]?.body);
+    expect(request.mock.calls[1][0]).toMatch(/player\/devices$/);
+    expect(app.log.display()).not.toContain('private details');
+    if (outcome === 'restricted') {
+      expect(request).toHaveBeenCalledTimes(2);
+      expect(app.offerReload()).toBe(true);
+      return;
+    }
+    if (outcome === 'inactive') {
+      expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toEqual({
+        device_ids: ['new'],
+        play: false,
+      });
+      expect(request.mock.calls[3][0]).toMatch(/player\/devices$/);
+    }
+    expect(request).toHaveBeenCalledTimes(outcome === 'inactive' ? 5 : 3);
+    expect(request.mock.calls.at(-1)?.[0]).toContain('device_id=new');
+    expect(request.mock.calls.at(-1)?.[1]?.body).toBe(request.mock.calls[0][1]?.body);
     expect(ready).toHaveLength(2);
-    if (outcome === 'second 404')
-      expect(app.browserPlayerStatus()).toContain('Tap the track again');
+    if (outcome === 'second 404') expect(app.offerReload()).toBe(true);
   },
 );
