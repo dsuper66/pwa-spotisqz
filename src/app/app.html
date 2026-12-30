@@ -28,6 +28,9 @@
   }
   @if (!browserDeviceId() && !browserPlayerLoading()) {
     <button (click)="reconnect()">Reconnect player</button>
+    @if (offerReload()) {
+      <button (click)="reloadApp()">Reload app</button>
+    }
   }
   <nav class="playback-controls" aria-label="Playback">
     <button aria-label="Home" (click)="showPlaylists()">⌂</button>
@@ -48,7 +51,7 @@
       aria-label="History"
       title="History"
       (click)="showHistory()"
-      [disabled]="loadingTracks() || restoringDisplay()"
+      [disabled]="restoringDisplay() && !loadingTracks()"
     >
       <svg
         aria-hidden="true"
@@ -81,50 +84,58 @@
       </svg>
     </button>
   </nav>
-  @if (
-    !inTracks() &&
-    !historyView() &&
-    !nowPlaying() &&
-    username() &&
-    !restoringDisplay() &&
-    !playlistFailed()
-  ) {
-    <div class="track-summary" aria-live="polite">
-      user:{{ username() }} · playlists:{{ playlists().length }}
-    </div>
-  }
-  @if (nowPlaying() && (!inTracks() || (canJump() && playingIndex() === null))) {
-    <div class="track-summary" aria-live="polite">
-      @if (canJump()) {
-        <button class="playlist-link" (click)="jumpToPlaying()" title="Open playing playlist">
-          ↗ {{ nowPlaying() }}
-        </button>
-      } @else {
-        {{ nowPlaying() }}
-      }
-    </div>
-  }
-  @if (inTracks()) {
-    <div class="track-summary" aria-live="polite" [title]="trackSummary()">
-      @if (daily() && playingIndex() !== null && canJump()) {
-        <button class="playlist-link" (click)="jumpToPlaying()" title="Open original playlist">
-          ↗ {{ trackSummary() }}
-        </button>
-      } @else {
-        {{ trackSummary() }}
-      }
+  @if (loadingTracks() !== null) {
+    <div class="track-loading" role="status">
+      <span class="spinner" aria-hidden="true"></span>
+      <span>Loading tracks for</span>
+      <strong>{{ loadingTracks() }}</strong>
     </div>
   } @else {
-    @if (historyView() && !historyError()) {
-      @if (!history()) {
-        <p>Opening history…</p>
-      } @else if (!history()?.days()?.length) {
-        <p>No plays recorded on this device yet.</p>
+    @if (
+      !inTracks() &&
+      !historyView() &&
+      !nowPlaying() &&
+      username() &&
+      !restoringDisplay() &&
+      !playlistFailed()
+    ) {
+      <div class="track-summary" aria-live="polite">
+        user:{{ username() }} · playlists:{{ playlists().length }}
+      </div>
+    }
+    @if (nowPlaying() && (!inTracks() || (canJump() && playingIndex() === null))) {
+      <div class="track-summary" aria-live="polite">
+        @if (canJump()) {
+          <button class="playlist-link" (click)="jumpToPlaying()" title="Open playing playlist">
+            ↗ {{ nowPlaying() }}
+          </button>
+        } @else {
+          {{ nowPlaying() }}
+        }
+      </div>
+    }
+    @if (inTracks()) {
+      <div class="track-summary" aria-live="polite" [title]="trackSummary()">
+        @if (daily() && playingIndex() !== null && canJump()) {
+          <button class="playlist-link" (click)="jumpToPlaying()" title="Open original playlist">
+            ↗ {{ trackSummary() }}
+          </button>
+        } @else {
+          {{ trackSummary() }}
+        }
+      </div>
+    } @else {
+      @if (historyView() && !historyError()) {
+        @if (!history()) {
+          <p>Opening history…</p>
+        } @else if (!history()?.days()?.length) {
+          <p>No plays recorded on this device yet.</p>
+        }
       }
     }
   }
 
-  @if (!restoringDisplay()) {
+  @if (!restoringDisplay() && loadingTracks() === null) {
     <div
       [attr.aria-label]="inTracks() ? 'Tracks' : historyView() ? 'Listening history' : 'Playlists'"
       role="group"
@@ -135,11 +146,7 @@
     >
       @if (historyView() && !daily()) {
         @for (day of history()?.days(); track day.day) {
-          <button
-            class="track-square day-square"
-            (click)="selectDay(day.day)"
-            [disabled]="loadingTracks()"
-          >
+          <button class="track-square day-square" (click)="selectDay(day.day)">
             <span class="track-label"
               >{{ day.day }}<br />{{ day.count }} {{ day.count === 1 ? 'play' : 'plays' }}</span
             >
@@ -147,11 +154,7 @@
         }
       } @else if (!inTracks()) {
         @for (playlist of playlists(); track playlist.id) {
-          <button
-            class="track-square"
-            (click)="selectPlaylist(playlist)"
-            [disabled]="loadingTracks()"
-          >
+          <button class="track-square" (click)="selectPlaylist(playlist)">
             <span class="track-label">{{ playlist.name }}</span>
           </button>
         }

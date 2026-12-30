@@ -71,25 +71,53 @@ export class SpotifyAuthService {
     }
   }
 
+  // Bound both the token request and reading its body. While the phone sleeps,
+  // timers can be suspended, so also check elapsed time on return.
+  private async exchange(params: URLSearchParams, renewing = false) {
+    const controller = new AbortController();
+    const deadline = Date.now() + 12000;
+    const timeout = window.setTimeout(() => controller.abort(), 12000);
+    const checkDeadline = () => {
+      if (Date.now() >= deadline) controller.abort();
+    };
+    document.addEventListener('visibilitychange', checkDeadline);
+    window.addEventListener('pageshow', checkDeadline);
+    try {
+      const response = await fetch('https://accounts.spotify.com/api/token', {
+        method: 'POST',
+        body: params,
+        signal: controller.signal,
+      });
+      if (renewing && (response.status === 400 || response.status === 401)) return this.expired();
+      if (!response.ok) throw new Error(`Token request failed (${response.status})`);
+      return await response.json();
+    } catch (error) {
+      if (controller.signal.aborted) throw new Error('Spotify sign-in timed out. Please retry.');
+      throw error;
+    } finally {
+      window.clearTimeout(timeout);
+      document.removeEventListener('visibilitychange', checkDeadline);
+      window.removeEventListener('pageshow', checkDeadline);
+    }
+  }
+
   private async renew(refresh: string) {
-    const response = await fetch('https://accounts.spotify.com/api/token', {
-      method: 'POST',
-      body: new URLSearchParams({
+    const tokens = await this.exchange(
+      new URLSearchParams({
         client_id: this.clientId,
         grant_type: 'refresh_token',
         refresh_token: refresh,
       }),
-    });
-    if (response.status === 400 || response.status === 401) return this.expired();
-    if (!response.ok) throw new Error('Could not refresh Spotify session. Please retry.');
-    return this.saveTokens(await response.json());
+      true,
+    );
+    return this.saveTokens(tokens);
   }
 
   async request(url: string, init: RequestInit = {}) {
     const send = (token: string) => {
       const headers = new Headers(init.headers);
       headers.set('Authorization', 'Bearer ' + token);
-      return fetch(url, { ...init, headers });
+      return fetch(url, { signal: AbortSignal.timeout(20000), ...init, headers });
     };
     const token = await this.token();
     const response = await send(token);
@@ -170,25 +198,15 @@ export class SpotifyAuthService {
         throw new Error('Missing login details. Please reconnect.');
       }
 
-      const response = await fetch('https://accounts.spotify.com/api/token', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded',
-        },
-        body: new URLSearchParams({
+      const tokens = await this.exchange(
+        new URLSearchParams({
           client_id: this.clientId,
           grant_type: 'authorization_code',
           code,
           redirect_uri: this.redirectUri,
           code_verifier: verifier,
         }),
-      });
-
-      if (!response.ok) {
-        throw new Error(`Token request failed (${response.status})`);
-      }
-
-      const tokens = await response.json();
+      );
       sessionStorage.removeItem('spotify-refresh');
       this.saveTokens(tokens);
     } catch (error) {

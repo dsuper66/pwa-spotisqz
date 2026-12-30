@@ -72,7 +72,8 @@ export class App {
     const history = this.history();
     if (!history) return;
     const revision = ++this.playlistRevision;
-    this.loadingTracks.set(true);
+    this.playlistStatus.set('');
+    this.loadingTracks.set(day);
     try {
       const entries = await history.read(day);
       if (revision !== this.playlistRevision || history !== this.history() || !entries.length)
@@ -86,7 +87,7 @@ export class App {
     } catch {
       if (revision === this.playlistRevision) this.playlistStatus.set('Unable to open this day.');
     } finally {
-      if (revision === this.playlistRevision) this.loadingTracks.set(false);
+      if (revision === this.playlistRevision) this.loadingTracks.set(null);
     }
   }
 
@@ -97,7 +98,7 @@ export class App {
   playlists = signal<SpotifyPlaylist[]>([]);
   playlistStatus = signal('');
   playlistFailed = signal(false);
-  loadingTracks = signal(false);
+  loadingTracks = signal<string | null>(null);
   private playbackRevision = 0;
   private retryTimer?: number;
   private destroyed = false;
@@ -272,9 +273,28 @@ export class App {
       }
     }, 2000);
 
+    // Do not interrupt a healthy player (including locked-screen playback).
+    const wake = () => {
+      if (document.visibilityState !== 'visible' || !this.auth.connected()) return;
+      if (this.browserDeviceId()) {
+        void this.refreshPlayback();
+      } else if (
+        this.retryTimer !== undefined ||
+        (this.readyDeadline && Date.now() >= this.readyDeadline)
+      ) {
+        this.retryConnection();
+      }
+    };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('pageshow', wake);
+    window.addEventListener('online', wake);
+
     // Stop the timer when Angular destroys this component.
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
+      document.removeEventListener('visibilitychange', wake);
+      window.removeEventListener('pageshow', wake);
+      window.removeEventListener('online', wake);
       this.history()?.close();
       window.clearTimeout(this.retryTimer);
       window.clearInterval(timer);
@@ -372,11 +392,11 @@ export class App {
     // Ignore a late Home refresh if the user has already opened another playlist.
     const revision = ++this.playlistRevision;
     this.playlistFailed.set(false);
-    this.playlistStatus.set(`Loading tracks from ${playlist.name}…`);
+    this.playlistStatus.set('');
 
     // Clear the previous playback context while loading.
     this.selectedPlaylist.set(null);
-    this.loadingTracks.set(true);
+    this.loadingTracks.set(playlist.name);
 
     // Clear the old grid and its selected square.
     this.tracks.set([]);
@@ -401,7 +421,7 @@ export class App {
       if (revision !== this.playlistRevision) return;
       this.playlistStatus.set(String(error));
     } finally {
-      if (revision === this.playlistRevision) this.loadingTracks.set(false);
+      if (revision === this.playlistRevision) this.loadingTracks.set(null);
     }
   }
 
@@ -551,13 +571,14 @@ export class App {
 
   // Return to the playlist list without stopping Spotify playback.
   showPlaylists(): void {
-    this.loadingTracks.set(false);
     this.historyView.set(false);
     this.clearSelection();
     void this.loadPlaylists();
   }
 
   private clearSelection() {
+    this.restoringDisplay.set(false);
+    this.loadingTracks.set(null);
     this.daily.set(null);
     sessionStorage.removeItem('spotify-selected-playlist');
     this.playlistStatus.set('');
@@ -570,20 +591,37 @@ export class App {
   }
 
   private readyTimer?: number;
+  private readyDeadline = 0;
+  private retries = 0;
+  offerReload = signal(false);
+
+  reloadApp() {
+    window.location.reload();
+  }
+
+  private cancelRetry() {
+    window.clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+  }
 
   private finishStartup() {
+    this.readyDeadline = 0;
     window.clearTimeout(this.readyTimer);
     this.browserPlayerLoading.set(false);
   }
 
   private releasePlayer() {
     this.finishStartup();
-    window.clearTimeout(this.retryTimer);
+    this.cancelRetry();
     const old = this.browserPlayer;
     this.browserPlayer = null;
     this.browserPlaying.set(false);
     this.browserDeviceId.set(null);
-    old?.disconnect();
+    try {
+      old?.disconnect();
+    } catch {
+      // A suspended SDK may already have disposed of its audio connection.
+    }
   }
 
   logout() {
@@ -603,14 +641,38 @@ export class App {
   }
 
   reconnect() {
+    this.retries = 0;
+    this.offerReload.set(false);
+    this.restartPlayer();
+  }
+
+  private restartPlayer() {
     this.releasePlayer();
     void this.enableBrowserPlayer();
   }
 
+  private retryConnection() {
+    if (this.destroyed || !this.auth.connected() || this.browserDeviceId()) return;
+    if (this.retries >= 2) {
+      this.releasePlayer();
+      this.offerReload.set(true);
+      this.browserPlayerStatus.set('Spotify could not reconnect. Retry or reload the app.');
+      return;
+    }
+    this.retries++;
+    this.restartPlayer();
+  }
+
   private retryLater() {
-    window.clearTimeout(this.retryTimer);
-    if (this.destroyed || !this.auth.connected()) return;
-    this.retryTimer = window.setTimeout(() => this.reconnect(), 5000);
+    if (this.destroyed || !this.auth.connected() || this.retryTimer !== undefined) return;
+    if (this.retries >= 2) {
+      this.retryConnection();
+      return;
+    }
+    this.retryTimer = window.setTimeout(() => {
+      // Leave the retry pending until the phone returns to the foreground.
+      if (document.visibilityState === 'visible') this.retryConnection();
+    }, 5000);
   }
 
   browserPlayerStatus = signal('');
@@ -670,6 +732,7 @@ export class App {
           void this.auth
             .token()
             .then((token) => {
+              if (player !== this.browserPlayer) return;
               sdkToken = token;
               callback(token);
             })
@@ -689,7 +752,9 @@ export class App {
       player.addListener('ready', ({ device_id }) => {
         if (player !== this.browserPlayer) return;
         this.finishStartup();
-        window.clearTimeout(this.retryTimer);
+        this.cancelRetry();
+        this.retries = 0;
+        this.offerReload.set(false);
         this.browserDeviceId.set(device_id);
         this.browserPlayerStatus.set('');
       });
@@ -753,6 +818,7 @@ export class App {
         this.browserPlayerStatus.set(message);
         this.retryLater();
       };
+      this.readyDeadline = Date.now() + 15000;
       this.readyTimer = window.setTimeout(() => {
         connectionFailed('Spotify did not provide a browser device ID. Retrying…');
       }, 15000);

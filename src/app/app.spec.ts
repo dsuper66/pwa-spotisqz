@@ -342,7 +342,11 @@ it('records observed playback on Home and replays the selected suffix without cr
   checkControls();
   expect(fixture.nativeElement.querySelector('.track-label').textContent).toContain('4 plays');
   const day = history.days()[0].day;
-  await app.selectDay(day);
+  const openingDay = app.selectDay(day);
+  fixture.detectChanges();
+  expect(fixture.nativeElement.querySelector('.track-loading').textContent).toContain(day);
+  expect(fixture.nativeElement.querySelector('.day-square')).toBeNull();
+  await openingDay;
   expect(app.tracks().map((t) => t.name)).toEqual(['A', 'B', 'C', 'B']);
   fixture.detectChanges();
   const times = fixture.nativeElement.querySelectorAll(
@@ -469,4 +473,112 @@ it('follows the browser player and opens the current playlist from Home without 
   expect(app.selectedPlaylist()).toEqual(playlist);
   expect(app.playingIndex()).toBe(0);
   expect(toggle).toHaveBeenCalledOnce();
+});
+
+it('replaces the playlist grid while loading, restores it on failure and respects Home', async () => {
+  const fixture = TestBed.createComponent(App);
+  await fixture.whenStable();
+  const app = fixture.componentInstance;
+  app.auth.connected.set(true);
+  const playlist = { name: 'Vocals', id: '1', uri: 'spotify:playlist:1' };
+  app.playlists.set([playlist]);
+  const load = vi.spyOn(app.api, 'getPlaylistTracks').mockRejectedValueOnce(new Error('Offline'));
+  vi.spyOn(app.api, 'getPlaylists').mockResolvedValue([playlist]);
+  const root = fixture.nativeElement;
+  fixture.detectChanges();
+  const select = vi.spyOn(app, 'selectPlaylist');
+  root.querySelector('.track-square').click();
+  fixture.detectChanges();
+  expect(root.querySelector('.track-square')).toBeNull();
+  expect(root.querySelector('.track-loading').textContent).toContain('Vocals');
+  expect(root.querySelector('[aria-label="History"]').disabled).toBe(false);
+  await select.mock.results[0].value;
+  fixture.detectChanges();
+  expect(root.textContent).toContain('Offline');
+  expect(root.querySelector('.track-square')).toBeTruthy();
+  load.mockResolvedValueOnce([]);
+  const pending = app.selectPlaylist(playlist);
+  root.querySelector('[aria-label="Home"]').click();
+  await pending;
+  fixture.detectChanges();
+  expect(app.selectedPlaylist()).toBeNull();
+  expect(root.querySelector('.track-loading')).toBeNull();
+  expect(root.querySelector('.track-square')).toBeTruthy();
+});
+
+it('abandons an overdue token renewal on wake and lets the next attempt renew', async () => {
+  sessionStorage.setItem('spotify-access-token', 'old');
+  sessionStorage.setItem('spotify-expiry', '1');
+  sessionStorage.setItem('spotify-refresh', 'refresh');
+  const auth = TestBed.inject(SpotifyAuthService);
+  const fetchToken = vi
+    .fn()
+    .mockImplementationOnce(
+      (_url, init) =>
+        new Promise((_, reject) =>
+          init.signal.addEventListener('abort', () => reject(new Error('aborted'))),
+        ),
+    )
+    .mockResolvedValueOnce(Response.json({ access_token: 'new', expires_in: 3600 }));
+  vi.stubGlobal('fetch', fetchToken);
+  vi.useFakeTimers();
+  try {
+    const renewal = auth.token();
+    vi.setSystemTime(Date.now() + 60000);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect(renewal).rejects.toThrow('timed out');
+    expect(await auth.token()).toBe('new');
+    expect(fetchToken).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('recovers on wake, leaves a healthy player alone and bounds repeated connection failures', async () => {
+  const fixture = TestBed.createComponent(App);
+  await fixture.whenStable();
+  const app = fixture.componentInstance;
+  const handlers = new Map<string, Function>();
+  const connect = vi.fn(() => new Promise(() => {}));
+  const disconnect = vi.fn();
+  vi.stubGlobal('Spotify', {
+    Player: class {
+      addListener(name: string, fn: Function) {
+        handlers.set(name, fn);
+      }
+      connect = connect;
+      disconnect = disconnect;
+    },
+  });
+  vi.spyOn(app.api, 'getPlaybackState').mockResolvedValue(null);
+  vi.useFakeTimers();
+  try {
+    app.auth.connected.set(true);
+    await app.enableBrowserPlayer();
+    handlers.get('ready')!({ device_id: 'live' });
+    window.dispatchEvent(new Event('pageshow'));
+    expect(disconnect).not.toHaveBeenCalled();
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+    handlers.get('not_ready')!();
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(connect).toHaveBeenCalledTimes(1);
+    visibility.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(connect).toHaveBeenCalledTimes(2);
+    vi.setSystemTime(Date.now() + 60000);
+    window.dispatchEvent(new Event('pageshow'));
+    expect(connect).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(connect).toHaveBeenCalledTimes(3);
+    expect(app.browserPlayerLoading()).toBe(false);
+    expect(app.offerReload()).toBe(true);
+    app.reconnect();
+    handlers.get('ready')!({ device_id: 'new' });
+    expect(app.browserDeviceId()).toBe('new');
+    expect(app.offerReload()).toBe(false);
+    visibility.mockRestore();
+  } finally {
+    fixture.destroy();
+    vi.useRealTimers();
+  }
 });
