@@ -24,7 +24,14 @@ import { ListeningHistory, localDay, Play } from './history';
 
 import { ConnectionLog } from './connection-log';
 
+interface ResumePoint {
+  uri: string;
+  context?: string;
+  position: number;
+}
+
 interface Recovery {
+  resume?: ResumePoint;
   playlist?: string;
   day?: string;
   playedAt?: number;
@@ -289,6 +296,25 @@ export class App {
   private backgrounded = false;
   private readonly recoveryKey = 'spotify-recovery-view';
 
+  // The SDK queue belongs to one player instance. Keep its position separate
+  // from the displayed grid, which may be Home or a different collection.
+  private lastBrowserTrack?: ResumePoint;
+  private resumeAfterReload?: ResumePoint;
+
+  private rememberPosition(
+    item: SpotifyItem | null,
+    context?: string | null,
+    position?: number | null,
+  ) {
+    if (!item?.uri?.startsWith('spotify:track:')) return;
+    const prior = this.lastBrowserTrack?.uri === item.uri ? this.lastBrowserTrack : undefined;
+    this.lastBrowserTrack = {
+      uri: item.uri,
+      context: context?.match(/^spotify:(playlist|album):/) ? context : prior?.context,
+      position: Math.max(0, Math.floor(position ?? prior?.position ?? 0)),
+    };
+  }
+
   private pausedAway?: { since: number; view: Recovery };
 
   private rememberView(index: number | null, expires = 0): Recovery {
@@ -483,6 +509,10 @@ export class App {
       void this.enableBrowserPlayer();
 
       const recovery = this.readRecovery();
+      if (recovery && !recovery.expires) {
+        this.resumeAfterReload = recovery.resume;
+        this.lastBrowserTrack = recovery.resume;
+      }
       const loading = this.loadPlaylists();
       const navigation = this.playlistRevision;
       await loading;
@@ -520,7 +550,15 @@ export class App {
           return;
         }
         this.selectedIndex.set(index);
-        if (!recovery.expires) return; // Passive wake: remember the tile without starting music.
+        if (!recovery.expires) {
+          // Older sessions may have saved only the selected grid entry.
+          this.resumeAfterReload ??= {
+            uri: recovery.uri!,
+            context: this.selectedPlaylist()?.uri,
+            position: 0,
+          };
+          return;
+        }
         this.recoveredIndex.set(index);
         this.autoplayUntil = recovery.expires;
         this.restoringDisplay.set(false);
@@ -614,6 +652,7 @@ export class App {
       this.autoplayUntil = 0;
       this.recoveredIndex.set(null);
     }
+    this.resumeAfterReload = undefined;
     this.playbackRevision++;
     this.selectedIndex.set(index);
     this.playlistStatus.set('');
@@ -791,10 +830,21 @@ export class App {
           !this.toggling() &&
           !this.startingPlayback()
         ) {
+          if (state?.device?.id === this.browserDeviceId()) {
+            this.rememberPosition(state?.item ?? null, state?.context?.uri, state?.progress_ms);
+          }
+          wakeView.resume = this.lastBrowserTrack;
+          this.log.record(
+            wakeView.resume ? 'Saved browser track for Play' : 'No browser track to restore',
+          );
           sessionStorage.setItem(this.recoveryKey, JSON.stringify(wakeView));
           this.log.record('Paused in background over 30s · pre-emptive reload');
           this.reloadApp();
           return;
+        }
+        if (state && state.device?.id === this.browserDeviceId() && state.device?.id) {
+          this.rememberPosition(state.item, state.context?.uri, state.progress_ms);
+          if (state.is_playing) this.resumeAfterReload = undefined;
         }
         // The account-wide poll can report a different Spotify device.
         if (!state || state.device?.id) {
@@ -881,6 +931,7 @@ export class App {
   logout() {
     if (!window.confirm('Log out of SpotiSqz? This will disconnect the browser player.')) return;
     this.username.set('');
+    this.lastBrowserTrack = this.resumeAfterReload = undefined;
     this.auth.logout();
     this.current.set(null);
     this.history()?.close();
@@ -1049,6 +1100,8 @@ export class App {
           return;
         }
         const current = state.track_window.current_track;
+        this.rememberPosition(current, state.context?.uri, state.position);
+        if (state.paused === false) this.resumeAfterReload = undefined;
         void this.observe(
           state.context?.uri,
           current,
@@ -1193,6 +1246,29 @@ export class App {
     return false;
   }
 
+  private async sendPlay(
+    deviceId: string,
+    uri: string,
+    context: string | undefined,
+    uris: string[] | undefined,
+    position_ms: number,
+  ) {
+    const response = await this.auth.request(
+      `https://api.spotify.com/v1/me/player/play?device_id=${encodeURIComponent(deviceId)}`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          context
+            ? { context_uri: context, offset: { uri }, position_ms }
+            : { uris: uris ?? [uri], position_ms },
+        ),
+      },
+    );
+    this.log.record('Play request HTTP ' + response.status);
+    return response;
+  }
+
   private async startTrack(
     track: SpotifyTrack,
     index: number,
@@ -1238,24 +1314,13 @@ export class App {
         recovered ? 'Sending recovered play request' : 'Audio activated · sending play request',
       );
       if (entries) undo = this.history()?.startQueue(entries, index);
-      const response = await this.auth.request(
-        `https://api.spotify.com/v1/me/player/play?device_id=${encodeURIComponent(deviceId)}`,
-        {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-
-          // URI lists have no playlist offset. Slice by position to keep repeated plays.
-          body: JSON.stringify(
-            entries
-              ? { uris: entries.slice(index).map((entry) => entry.uri), position_ms: 0 }
-              : { context_uri: playlist!.uri, offset: { uri: track.uri }, position_ms: 0 },
-          ),
-        },
+      const response = await this.sendPlay(
+        deviceId,
+        track.uri!,
+        playlist?.uri,
+        entries?.slice(index).map((entry) => entry.uri),
+        0,
       );
-
-      this.log.record('Play request HTTP ' + response.status);
       if (response.ok && player === this.browserPlayer) this.backgrounded = false;
       if (!response.ok) {
         if (recovered) {
@@ -1335,14 +1400,43 @@ export class App {
     try {
       await player.activateElement();
       if (player !== this.browserPlayer) return;
+      // A newly loaded player has nothing to toggle. Only a deliberate Play
+      // tap restores the previous queue; tapping a tile still starts at zero.
+      const resume = this.resumeAfterReload;
+      const device = this.browserDeviceId();
+      if (resume && device && !this.browserPlaying()) {
+        this.log.record('Play restoring paused track on fresh device');
+        if (!resume.context) await this.historyReady;
+        if (player !== this.browserPlayer || resume !== this.resumeAfterReload) return;
+        const uris = resume.context ? undefined : this.history()?.remainingQueue(resume.uri);
+        const response = await this.sendPlay(
+          device,
+          resume.uri,
+          resume.context,
+          uris,
+          resume.position,
+        );
+        if (player !== this.browserPlayer) return;
+        if (!response.ok)
+          throw new Error(`Could not resume playback (${response.status}). Tap a track to play.`);
+        this.resumeAfterReload = undefined;
+        this.browserPlayerStatus.set('');
+        return;
+      }
       await player.togglePlay();
       this.log.record('SDK toggle resolved');
       if (player !== this.browserPlayer) return;
       this.browserPlayerStatus.set('');
       const revision = this.playbackRevision;
       const state = await player.getCurrentState();
-      if (state && player === this.browserPlayer && revision === this.playbackRevision)
+      if (state && player === this.browserPlayer && revision === this.playbackRevision) {
         this.browserPlaying.set(!state.paused);
+        this.rememberPosition(
+          state.track_window?.current_track,
+          state.context?.uri,
+          state.position,
+        );
+      }
     } catch (error) {
       this.log.record('SDK toggle failed');
       if (player === this.browserPlayer) this.browserPlayerStatus.set(String(error));

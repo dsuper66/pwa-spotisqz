@@ -961,3 +961,90 @@ it('a suspended poll cannot block or overwrite the fresh wake check', async () =
     clock.mockRestore();
   }
 });
+
+it.each(['playlist', 'history'])(
+  'Play rebuilds the paused %s queue on a fresh player from Home',
+  async (mode) => {
+    const { IDBFactory, IDBKeyRange } = await import('fake-indexeddb');
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    const toggle = vi.fn();
+    const activate = vi.fn();
+    const listeners = new Map<string, Function>();
+    let device = 0;
+    vi.stubGlobal('Spotify', {
+      Player: class {
+        addListener(name: string, callback: Function) {
+          listeners.set(name, callback);
+        }
+        connect() {
+          listeners.get('ready')!({ device_id: 'device' + ++device });
+          return Promise.resolve(true);
+        }
+        disconnect() {}
+        activateElement = activate;
+        togglePlay = toggle;
+        getCurrentState = vi.fn().mockResolvedValue(null);
+      },
+    });
+    const fixture = TestBed.createComponent(App);
+    await fixture.whenStable();
+    const app = fixture.componentInstance;
+    app.auth.connected.set(true);
+    vi.spyOn(app.api, 'getProfile').mockResolvedValue({ account: 'test', username: 'Test' });
+    vi.spyOn(app.api, 'getPlaylists').mockResolvedValue([]);
+    vi.spyOn(app.api, 'getPlaybackState').mockResolvedValue(null);
+    const request = vi
+      .spyOn(app.auth, 'request')
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    await app.openHistory();
+    await app.enableBrowserPlayer();
+    const entries = ['a', 'b', 'a', 'c'].map((id, i) => ({
+      id,
+      uri: 'spotify:track:' + id,
+      name: id,
+      day: '2026-12-30',
+      playedAt: i,
+    }));
+    const context = mode === 'playlist' ? 'spotify:playlist:test' : null;
+    if (!context) app.history()!.startQueue(entries, 2);
+    const state = {
+      context: { uri: context },
+      track_window: { current_track: entries[2] },
+      position: 32100,
+    };
+    listeners.get('player_state_changed')!({ ...state, paused: false });
+    listeners.get('player_state_changed')!({ ...state, paused: true });
+    await app.history()!.read(entries[0].day);
+    const reload = vi.spyOn(app, 'reloadApp').mockImplementation(() => {});
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(100000);
+    try {
+      window.dispatchEvent(new Event('pagehide'));
+      clock.mockReturnValue(400000);
+      window.dispatchEvent(new Event('pageshow'));
+      await fixture.whenStable();
+      expect(reload).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+    }
+    fixture.destroy();
+    const next = TestBed.createComponent(App);
+    await next.whenStable();
+    const fresh = next.componentInstance;
+    await fresh.restoreDisplay();
+    await vi.waitFor(() => expect(fresh.history()).toBeTruthy());
+    expect(request).not.toHaveBeenCalled();
+    await fresh.togglePlayback();
+    expect(toggle).not.toHaveBeenCalled();
+    expect(activate).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0][0]).toContain('device_id=device2');
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual(
+      context
+        ? { context_uri: context, offset: { uri: entries[2].uri }, position_ms: 32100 }
+        : { uris: entries.slice(2).map((e) => e.uri), position_ms: 32100 },
+    );
+    await fresh.togglePlayback();
+    expect(toggle).toHaveBeenCalledOnce();
+  },
+);

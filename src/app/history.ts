@@ -122,6 +122,13 @@ export class ListeningHistory {
     return request(index.getAll(IDBKeyRange.bound([day, 0], [day, Number.MAX_SAFE_INTEGER])));
   }
 
+  // Resume the original snapshot, not today's growing history.
+  remainingQueue(uri: string) {
+    const queue = this.queue;
+    if (!queue || queue.pending || queue.entries[queue.index]?.uri !== uri) return;
+    return queue.entries.slice(queue.index).map((entry) => entry.uri);
+  }
+
   startQueue(entries: Play[], index: number) {
     const previous = this.queue;
     const queue = { entries, index, first: index, pending: true };
