@@ -612,3 +612,54 @@ it('preserves bounded diagnostics across reloads without copying token or API de
   restored.clear();
   expect(new ConnectionLog().lines()).toEqual([]);
 });
+
+it.each(['success', 'second 404', 'home', 'expired'])(
+  'handles a stale device after wake: %s',
+  async (outcome) => {
+    const fixture = TestBed.createComponent(App);
+    await fixture.whenStable();
+    const app = fixture.componentInstance;
+    const ready: Function[] = [];
+    vi.stubGlobal('Spotify', {
+      Player: class {
+        addListener(name: string, cb: Function) {
+          if (name === 'ready') ready.push(cb);
+        }
+        connect() {
+          return Promise.resolve(true);
+        }
+        activateElement = vi.fn();
+        disconnect() {}
+      },
+    });
+    app.auth.connected.set(true);
+    await app.enableBrowserPlayer();
+    ready[0]({ device_id: 'old' });
+    app.selectedPlaylist.set({ id: '1', name: 'Vocals', uri: 'spotify:playlist:1' });
+    app.tracks.set([{ name: 'A', uri: 'spotify:track:a' }]);
+    const request = vi
+      .spyOn(app.auth, 'request')
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: outcome === 'second 404' ? 404 : 204 }));
+    await app.playTrack(0);
+    expect(ready).toHaveLength(2);
+    if (outcome === 'home') {
+      vi.spyOn(app.api, 'getPlaylists').mockResolvedValue([]);
+      app.showPlaylists();
+    }
+    if (outcome === 'expired') vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 30000);
+    ready[1]({ device_id: 'new' });
+    await fixture.whenStable();
+    if (outcome === 'expired') vi.mocked(Date.now).mockRestore();
+    if (outcome === 'home' || outcome === 'expired') {
+      expect(request).toHaveBeenCalledTimes(1);
+      return;
+    }
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][0]).toContain('device_id=new');
+    expect(request.mock.calls[1][1]?.body).toBe(request.mock.calls[0][1]?.body);
+    expect(ready).toHaveLength(2);
+    if (outcome === 'second 404')
+      expect(app.browserPlayerStatus()).toContain('Tap the track again');
+  },
+);

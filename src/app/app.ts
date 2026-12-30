@@ -472,7 +472,9 @@ export class App {
   }
 
   // Select the tapped track, then play it through our browser player.
-  async playTrack(index: number): Promise<void> {
+  private pendingPlay?: { index: number; expires: number };
+
+  async playTrack(index: number, retry = false): Promise<void> {
     const track = this.tracks()[index];
 
     if (!track || this.startingPlayback()) return;
@@ -494,10 +496,12 @@ export class App {
     this.startingPlayback.set(true);
 
     try {
-      await this.startTrack(track, index);
+      await this.startTrack(track, index, retry);
     } finally {
       this.startingPlayback.set(false);
     }
+    // Release the command lock before reconnecting: ready may fire immediately.
+    if (this.pendingPlay) this.restartPlayer();
   }
 
   // Both SDK events and fallback polls confirm requests through the same path.
@@ -632,6 +636,7 @@ export class App {
   }
 
   private clearSelection() {
+    this.pendingPlay = undefined;
     this.restoringDisplay.set(false);
     this.loadingTracks.set(null);
     this.daily.set(null);
@@ -713,6 +718,7 @@ export class App {
     if (this.retries >= 2) {
       this.releasePlayer();
       this.log.record('Retry limit reached');
+      this.pendingPlay = undefined;
       this.offerReload.set(true);
       this.browserPlayerStatus.set('Spotify could not reconnect. Retry or reload the app.');
       return;
@@ -824,6 +830,17 @@ export class App {
         this.log.record('SDK ready');
         this.browserDeviceId.set(device_id);
         this.browserPlayerStatus.set('');
+        const pending = this.pendingPlay;
+        this.pendingPlay = undefined;
+        if (pending && this.auth.connected()) {
+          if (Date.now() < pending.expires && document.visibilityState === 'visible') {
+            this.log.record('Retrying play on replacement device');
+            void this.playTrack(pending.index, true);
+          } else {
+            this.log.record('Play retry expired or app hidden');
+            this.browserPlayerStatus.set('Player ready. Tap the track again.');
+          }
+        }
       });
 
       player.addListener('player_state_changed', (state) => {
@@ -919,7 +936,7 @@ export class App {
     }
   }
 
-  private async startTrack(track: SpotifyTrack, index: number) {
+  private async startTrack(track: SpotifyTrack, index: number, retry: boolean) {
     const player = this.browserPlayer;
     const deviceId = this.browserDeviceId();
     const playlist = this.selectedPlaylist();
@@ -933,6 +950,7 @@ export class App {
       // This supplies the user interaction iOS requires for audio.
       await player.activateElement();
 
+      if (player !== this.browserPlayer || this.tracks()[index] !== track) return;
       this.log.record('Audio activated · sending play request');
       if (entries) undo = this.history()?.startQueue(entries, index);
       const response = await this.auth.request(
@@ -954,17 +972,25 @@ export class App {
 
       this.log.record('Play request HTTP ' + response.status);
       if (!response.ok) {
-        if (response.status === 404) {
+        if (response.status === 404 && !retry && player === this.browserPlayer) {
+          // The SDK can still report ready after Spotify has dropped the device.
+          // Retry only this explicit rejection, never an ambiguous network failure.
+          undo?.();
+          if (this.tracks()[index] !== track || !this.auth.connected()) return;
+          this.log.record('Play 404 · replacing device for one retry');
+          this.pendingPlay = { index, expires: Date.now() + 20000 };
           this.browserDeviceId.set(null);
-          this.retryLater();
-          throw new Error('Player unavailable. Reconnecting…');
+          return;
         }
         throw new Error(`Playback failed (${response.status}). Tap the track to retry.`);
       }
     } catch (error) {
-      this.log.record('Playback request failed');
+      this.log.record(retry ? 'Play retry failed' : 'Playback request failed');
       undo?.();
-      this.browserPlayerStatus.set(String(error));
+      if (player !== this.browserPlayer || this.tracks()[index] !== track) return;
+      this.browserPlayerStatus.set(
+        retry ? 'Could not restart playback. Tap the track again.' : String(error),
+      );
     }
   }
 
