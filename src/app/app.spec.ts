@@ -475,6 +475,18 @@ it('follows the browser player and opens the current playlist from Home without 
   expect(app.selectedPlaylist()).toEqual(playlist);
   expect(app.playingIndex()).toBe(0);
   expect(toggle).toHaveBeenCalledOnce();
+
+  listeners.get('player_state_changed')!(state);
+  fixture.detectChanges();
+  const play = vi.spyOn(app, 'playTrack').mockResolvedValue(undefined);
+  const square = fixture.nativeElement.querySelector('.track-square.playing');
+  square.click();
+  await fixture.whenStable();
+  expect(toggle).toHaveBeenCalledTimes(2);
+  expect(app.browserPlaying()).toBe(false);
+  expect(play).not.toHaveBeenCalled();
+  square.click();
+  expect(play).toHaveBeenCalledWith(0);
 });
 
 it('replaces the playlist grid while loading, restores it on failure and respects Home', async () => {

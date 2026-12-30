@@ -181,7 +181,7 @@
             [attr.aria-current]="playingIndex() === $index ? 'true' : null"
             [attr.aria-busy]="selectedIndex() === $index"
             [disabled]="startingPlayback() || !browserDeviceId()"
-            (click)="playTrack($index)"
+            (click)="tapTrack($index)"
           >
             @if (daily(); as entries) {
               <time>{{ entries[$index].playedAt | date: 'HH:mm' }}</time>

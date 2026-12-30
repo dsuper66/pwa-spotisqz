@@ -639,7 +639,13 @@ export class App {
     }
   }
 
-  // Select the tapped track, then play it through our browser player.
+  tapTrack(index: number) {
+    if (this.browserPlaying() && this.playingIndex() === index) {
+      return this.togglePlayback();
+    }
+    return this.playTrack(index);
+  }
+
   private pendingPlay?: { index: number; expires: number };
 
   async playTrack(index: number, retryUntil?: number, recovered = false): Promise<void> {
