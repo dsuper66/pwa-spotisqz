@@ -699,3 +699,62 @@ it.each(['success', 'second 404', 'home', 'expired', 'inactive', 'restricted'])(
     if (outcome === 'second 404') expect(app.offerReload()).toBe(true);
   },
 );
+
+it.each(['playlist', 'day'])(
+  'reloads once for a device 404 after wake and restores the %s without autoplay',
+  async (view) => {
+    const fixture = TestBed.createComponent(App);
+    await fixture.whenStable();
+    const app = fixture.componentInstance;
+    app.auth.connected.set(true);
+    const playlist = { id: '1', name: 'Vocals', uri: 'spotify:playlist:1' };
+    const entry = { id: 'a', name: 'A', uri: 'spotify:track:a', day: '2026-12-30', playedAt: 1 };
+    const { IDBFactory, IDBKeyRange } = await import('fake-indexeddb');
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    vi.spyOn(app.api, 'getProfile').mockResolvedValue({ account: 'test', username: 'Test' });
+    await app.openHistory();
+    await app.history()!.observe({ track: entry, playing: true, position: 0 });
+    vi.spyOn(app.api, 'getPlaylists').mockResolvedValue([playlist]);
+    vi.spyOn(app.api, 'getPlaylistTracks').mockResolvedValue([entry]);
+    vi.spyOn(app.api, 'getPlaybackState').mockResolvedValue(null);
+    vi.stubGlobal('Spotify', {
+      Player: class {
+        addListener(name: string, callback: Function) {
+          if (name === 'ready') callback({ device_id: 'browser' });
+        }
+        connect() {
+          return Promise.resolve(true);
+        }
+        activateElement = vi.fn();
+        disconnect() {}
+      },
+    });
+    await app.enableBrowserPlayer();
+    if (view === 'day') {
+      app.showHistory();
+      await app.selectDay(entry.day);
+    } else await app.selectPlaylist(playlist);
+    const reload = vi.spyOn(app, 'reloadApp').mockImplementation(() => {});
+    const request = vi
+      .spyOn(app.auth, 'request')
+      .mockImplementation(async () =>
+        Response.json({ error: { reason: 'NO_ACTIVE_DEVICE' } }, { status: 404 }),
+      );
+    window.dispatchEvent(new Event('pagehide'));
+    window.dispatchEvent(new Event('pageshow'));
+    expect(reload).not.toHaveBeenCalled();
+    await app.playTrack(0);
+    expect(reload).toHaveBeenCalledOnce();
+    app.selectedPlaylist.set(null);
+    app.daily.set(null);
+    app.tracks.set([]);
+    await app.restoreDisplay();
+    expect(app.tracks()).toEqual([entry]);
+    expect(!!app.daily()).toBe(view === 'day');
+    expect(sessionStorage.getItem('spotify-recovery-view')).toBeNull();
+    expect(request).toHaveBeenCalledOnce();
+    await app.playTrack(0);
+    expect(reload).toHaveBeenCalledOnce();
+  },
+);

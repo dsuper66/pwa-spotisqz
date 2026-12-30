@@ -273,6 +273,11 @@ export class App {
     return Math.max(0, tileWidth) * 1.25;
   });
 
+  // Only an existing player that has been backgrounded is eligible for
+  // automatic reload. A new SDK instance starts with a clean slate.
+  private backgrounded = false;
+  private readonly recoveryKey = 'spotify-recovery-view';
+
   constructor() {
     this.log.record(
       'App opened · ' +
@@ -296,6 +301,12 @@ export class App {
 
     // Do not interrupt a healthy player (including locked-screen playback).
     const wake = (event: Event) => {
+      if (
+        this.browserDeviceId() &&
+        (event.type === 'pagehide' || document.visibilityState === 'hidden')
+      ) {
+        this.backgrounded = true;
+      }
       const status = this.browserDeviceId()
         ? 'device ready'
         : this.browserPlayerLoading()
@@ -387,14 +398,29 @@ export class App {
       // Tapping a track will still provide the interaction needed for audio.
       void this.enableBrowserPlayer();
 
-      await this.loadPlaylists();
+      // Consume once; never start audio automatically after reloading on iOS.
+      const recovery = sessionStorage.getItem(this.recoveryKey);
+      sessionStorage.removeItem(this.recoveryKey);
+      const loading = this.loadPlaylists();
+      const navigation = this.playlistRevision;
+      await loading;
+      if (navigation !== this.playlistRevision || !this.auth.connected()) return;
 
+      if (recovery?.startsWith('day:')) {
+        await this.historyReady;
+        if (navigation !== this.playlistRevision || !this.auth.connected()) return;
+        this.showHistory();
+        await this.selectDay(recovery.slice(4));
+      }
       const playlistId = sessionStorage.getItem('spotify-selected-playlist');
 
       const playlist = this.playlists().find((playlist) => playlist.id === playlistId);
 
       if (playlist) {
         await this.selectPlaylist(playlist);
+      }
+      if (recovery && this.inTracks() && this.tracks().length) {
+        this.playlistStatus.set('Player reloaded. Tap a track to play.');
       }
     } finally {
       // Reveal the correct grid, even if restoration fails.
@@ -481,6 +507,7 @@ export class App {
 
     this.playbackRevision++;
     this.selectedIndex.set(index);
+    this.playlistStatus.set('');
 
     if (!track.uri) {
       this.browserPlayerStatus.set('This track is unavailable.');
@@ -820,6 +847,7 @@ export class App {
       });
 
       this.browserPlayer = player;
+      this.backgrounded = false;
 
       player.addListener('ready', async ({ device_id }) => {
         if (player !== this.browserPlayer) return;
@@ -1041,6 +1069,7 @@ export class App {
       );
 
       this.log.record('Play request HTTP ' + response.status);
+      if (response.ok && player === this.browserPlayer) this.backgrounded = false;
       if (!response.ok) {
         if (response.status === 404) {
           // Never store Spotify's raw message, which can contain identifiers.
@@ -1053,6 +1082,26 @@ export class App {
           this.log.record(
             deviceError ? 'Play 404: device error' : 'Play 404: unspecified resource',
           );
+          if (
+            deviceError &&
+            !retry &&
+            this.backgrounded &&
+            player === this.browserPlayer &&
+            this.tracks()[index] === track &&
+            this.auth.connected() &&
+            document.visibilityState === 'visible' &&
+            navigator.onLine
+          ) {
+            undo?.();
+            this.backgrounded = false;
+            sessionStorage.setItem(
+              this.recoveryKey,
+              entries ? 'day:' + entries[0].day : 'playlist',
+            );
+            this.log.record('Device rejected after wake · reloading once');
+            this.reloadApp();
+            return;
+          }
         }
         if (response.status === 404 && !retry && player === this.browserPlayer) {
           // The SDK can still report ready after Spotify has dropped the device.

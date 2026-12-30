@@ -30,6 +30,7 @@ export class SpotifyAuthService {
       'state',
       'verifier',
       'selected-playlist',
+      'recovery-view',
     ]) {
       sessionStorage.removeItem('spotify-' + key);
     }
