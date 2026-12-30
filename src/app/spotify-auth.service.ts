@@ -1,7 +1,10 @@
-import { Injectable, signal } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
+
+import { ConnectionLog } from './connection-log';
 
 @Injectable({ providedIn: 'root' })
 export class SpotifyAuthService {
+  private log = inject(ConnectionLog);
   private clientId = '75adfe1e725a4804817d98c2c340d5af';
 
   // Return to whichever address we used to open the app.
@@ -16,6 +19,7 @@ export class SpotifyAuthService {
   private loggedOut = false;
 
   logout() {
+    this.log.record('Logout');
     this.loggedOut = true;
     this.connected.set(false);
     this.status.set('');
@@ -48,6 +52,7 @@ export class SpotifyAuthService {
     for (const key of ['spotify-access-token', 'spotify-expiry', 'spotify-refresh']) {
       sessionStorage.removeItem(key);
     }
+    this.log.record('Session expired');
     this.connected.set(false);
     this.status.set('Session expired. Please reconnect.');
     throw new Error(this.status());
@@ -74,6 +79,8 @@ export class SpotifyAuthService {
   // Bound both the token request and reading its body. While the phone sleeps,
   // timers can be suspended, so also check elapsed time on return.
   private async exchange(params: URLSearchParams, renewing = false) {
+    const action = renewing ? 'Token refresh' : 'Login exchange';
+    this.log.record(action + ' started');
     const controller = new AbortController();
     const deadline = Date.now() + 12000;
     const timeout = window.setTimeout(() => controller.abort(), 12000);
@@ -88,10 +95,12 @@ export class SpotifyAuthService {
         body: params,
         signal: controller.signal,
       });
+      this.log.record(action + ' HTTP ' + response.status);
       if (renewing && (response.status === 400 || response.status === 401)) return this.expired();
       if (!response.ok) throw new Error(`Token request failed (${response.status})`);
       return await response.json();
     } catch (error) {
+      this.log.record(action + (controller.signal.aborted ? ' timed out' : ' failed'));
       if (controller.signal.aborted) throw new Error('Spotify sign-in timed out. Please retry.');
       throw error;
     } finally {
@@ -114,10 +123,24 @@ export class SpotifyAuthService {
   }
 
   async request(url: string, init: RequestInit = {}) {
-    const send = (token: string) => {
+    const send = async (token: string) => {
       const headers = new Headers(init.headers);
       headers.set('Authorization', 'Bearer ' + token);
-      return fetch(url, { signal: AbortSignal.timeout(20000), ...init, headers });
+      const poll = url.endsWith('/me/player');
+      try {
+        const response = await fetch(url, { signal: AbortSignal.timeout(20000), ...init, headers });
+        if (!response.ok) {
+          if (poll) this.log.poll('HTTP ' + response.status);
+          else this.log.record('Spotify API HTTP ' + response.status);
+        }
+        return response;
+      } catch (error) {
+        const reason =
+          error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'network failure';
+        if (poll) this.log.poll(reason);
+        else this.log.record('Spotify API ' + reason);
+        throw error;
+      }
     };
     const token = await this.token();
     const response = await send(token);

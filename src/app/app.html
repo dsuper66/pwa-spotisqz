@@ -1,3 +1,66 @@
+<header>
+  @if (auth.connected()) {
+    <nav class="playback-controls" aria-label="Playback">
+      <button aria-label="Home" (click)="showPlaylists()">⌂</button>
+      <button
+        aria-label="Previous"
+        (click)="previousBrowserTrack()"
+        [disabled]="!browserDeviceId()"
+      >
+        ⏮︎
+      </button>
+      <button
+        [attr.aria-label]="browserPlaying() ? 'Pause' : 'Play'"
+        (click)="togglePlayback()"
+        [disabled]="!browserDeviceId() || toggling() || startingPlayback()"
+      >
+        {{ browserPlaying() ? '⏸︎' : '▶︎' }}
+      </button>
+      <button aria-label="Next" (click)="nextBrowserTrack()" [disabled]="!browserDeviceId()">
+        ⏭︎
+      </button>
+      <button
+        aria-label="History"
+        title="History"
+        (click)="showHistory()"
+        [disabled]="restoringDisplay() && !loadingTracks()"
+      >
+        <svg
+          aria-hidden="true"
+          width="23"
+          height="23"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M3 4v6h6 M3.3 10a9 9 0 1 1 2 8" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+      </button>
+      <button class="logout" aria-label="Logout" title="Logout" (click)="logout()">
+        <svg
+          aria-hidden="true"
+          width="23"
+          height="23"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <path d="M10 3H4v18h6 M9 12h12 M16 7l5 5-5 5" />
+        </svg>
+      </button>
+    </nav>
+  } @else if (!restoringDisplay()) {
+    <button class="connect" (click)="auth.login()">Connect Spotify</button>
+  }
+  <button class="log-button" (click)="copyStatus.set(''); diagnostics.showModal()">Log</button>
+</header>
 <div aria-live="polite">
   @if (auth.status()) {
     <p>{{ auth.status() }}</p>
@@ -18,11 +81,7 @@
   }
 </div>
 
-@if (!auth.connected()) {
-  @if (!restoringDisplay()) {
-    <button (click)="auth.login()">Connect Spotify</button>
-  }
-} @else {
+@if (auth.connected()) {
   @if (playlistFailed()) {
     <button (click)="restoreDisplay()">Retry playlists</button>
   }
@@ -32,58 +91,7 @@
       <button (click)="reloadApp()">Reload app</button>
     }
   }
-  <nav class="playback-controls" aria-label="Playback">
-    <button aria-label="Home" (click)="showPlaylists()">⌂</button>
-    <button aria-label="Previous" (click)="previousBrowserTrack()" [disabled]="!browserDeviceId()">
-      ⏮︎
-    </button>
-    <button
-      [attr.aria-label]="browserPlaying() ? 'Pause' : 'Play'"
-      (click)="togglePlayback()"
-      [disabled]="!browserDeviceId() || toggling() || startingPlayback()"
-    >
-      {{ browserPlaying() ? '⏸︎' : '▶︎' }}
-    </button>
-    <button aria-label="Next" (click)="nextBrowserTrack()" [disabled]="!browserDeviceId()">
-      ⏭︎
-    </button>
-    <button
-      aria-label="History"
-      title="History"
-      (click)="showHistory()"
-      [disabled]="restoringDisplay() && !loadingTracks()"
-    >
-      <svg
-        aria-hidden="true"
-        width="23"
-        height="23"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      >
-        <path d="M3 4v6h6 M3.3 10a9 9 0 1 1 2 8" />
-        <path d="M12 7v5l3 2" />
-      </svg>
-    </button>
-    <button class="logout" aria-label="Logout" title="Logout" (click)="logout()">
-      <svg
-        aria-hidden="true"
-        width="23"
-        height="23"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      >
-        <path d="M10 3H4v18h6 M9 12h12 M16 7l5 5-5 5" />
-      </svg>
-    </button>
-  </nav>
+
   @if (loadingTracks() !== null) {
     <div class="track-loading" role="status">
       <span class="spinner" aria-hidden="true"></span>
@@ -180,3 +188,15 @@
     </div>
   }
 }
+
+<dialog #diagnostics aria-label="Connection log" class="diagnostics">
+  <strong>Connection log</strong>
+  <p>Latest 120 events on this device. Newest first.</p>
+  <textarea #events readonly aria-label="Connection events" [value]="log.display()"></textarea>
+  <div>
+    <button (click)="copyLog(events)">Copy</button>
+    <button (click)="log.clear(); copyStatus.set('Cleared')">Clear</button>
+    <button (click)="diagnostics.close()">Close</button>
+  </div>
+  <p role="status">{{ copyStatus() }}</p>
+</dialog>

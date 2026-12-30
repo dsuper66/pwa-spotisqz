@@ -5,6 +5,7 @@ import { SpotifyAuthService } from './spotify-auth.service';
 
 beforeEach(() => {
   sessionStorage.clear();
+  localStorage.removeItem('spotisqz-connection-log');
   vi.stubGlobal(
     'ResizeObserver',
     class {
@@ -15,13 +16,14 @@ beforeEach(() => {
 });
 afterEach(() => {
   sessionStorage.clear();
+  localStorage.removeItem('spotisqz-connection-log');
   vi.unstubAllGlobals();
 });
 
 it('shows only Connect when signed out', async () => {
   const fixture = TestBed.createComponent(App);
   await fixture.whenStable();
-  expect(fixture.nativeElement.textContent.trim()).toBe('Connect Spotify');
+  expect(fixture.nativeElement.querySelector('button').textContent.trim()).toBe('Connect Spotify');
 });
 
 it('keeps a request pink until the matching playlist and track are confirmed', async () => {
@@ -238,7 +240,7 @@ it('logs out from the playlist grid and ignores a late token renewal', async () 
   expect(disconnect).toHaveBeenCalledOnce();
   expect(app.playlists()).toEqual([]);
   expect(sessionStorage.length).toBe(0);
-  expect(fixture.nativeElement.textContent.trim()).toBe('Connect Spotify');
+  expect(fixture.nativeElement.querySelector('button').textContent.trim()).toBe('Connect Spotify');
 });
 
 it('numbers playable tracks and shows artist credits in the grid and summary', async () => {
@@ -581,4 +583,32 @@ it('recovers on wake, leaves a healthy player alone and bounds repeated connecti
     fixture.destroy();
     vi.useRealTimers();
   }
+});
+
+it('preserves bounded diagnostics across reloads without copying token or API details', async () => {
+  const { ConnectionLog } = await import('./connection-log');
+  const log = TestBed.inject(ConnectionLog);
+  for (let i = 0; i < 130; i++) log.record('event ' + i);
+  log.poll('browser device');
+  log.poll('browser device');
+  sessionStorage.setItem('spotify-access-token', 'secret-access');
+  sessionStorage.setItem('spotify-refresh', 'secret-refresh');
+  vi.stubGlobal(
+    'fetch',
+    vi
+      .fn()
+      .mockResolvedValueOnce(new Response('secret-body', { status: 401 }))
+      .mockRejectedValueOnce(new Error('secret-error')),
+  );
+  await expect(
+    TestBed.inject(SpotifyAuthService).request('https://example.org/secret-path'),
+  ).rejects.toThrow();
+  const restored = new ConnectionLog();
+  expect(restored.lines()).toHaveLength(120);
+  expect(restored.display()).toContain('HTTP 401');
+  expect(restored.display()).toContain('Token refresh failed');
+  expect(restored.display().match(/browser device/g)).toHaveLength(1);
+  expect(restored.display()).not.toContain('secret');
+  restored.clear();
+  expect(new ConnectionLog().lines()).toEqual([]);
 });

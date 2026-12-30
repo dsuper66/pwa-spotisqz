@@ -22,6 +22,8 @@ import {
 
 import { ListeningHistory, localDay, Play } from './history';
 
+import { ConnectionLog } from './connection-log';
+
 @Component({
   selector: 'app-root',
   standalone: true,
@@ -31,6 +33,20 @@ import { ListeningHistory, localDay, Play } from './history';
 })
 export class App {
   // Obtain the shared authentication and Spotify API services.
+  log = inject(ConnectionLog);
+  copyStatus = signal('');
+
+  async copyLog(field: HTMLTextAreaElement) {
+    try {
+      await navigator.clipboard.writeText(this.log.display());
+      this.copyStatus.set('Copied');
+    } catch {
+      field.focus();
+      field.select();
+      this.copyStatus.set('Select Copy from the text menu.');
+    }
+  }
+
   auth = inject(SpotifyAuthService);
   api = inject(SpotifyApiService);
 
@@ -258,6 +274,11 @@ export class App {
   });
 
   constructor() {
+    this.log.record(
+      'App opened · ' +
+        (navigator.onLine ? 'online' : 'offline') +
+        (this.auth.connected() ? ' · saved session' : ' · no saved session'),
+    );
     // Finish login, then restore the previously displayed playlist.
     void this.restoreDisplay();
 
@@ -274,8 +295,29 @@ export class App {
     }, 2000);
 
     // Do not interrupt a healthy player (including locked-screen playback).
-    const wake = () => {
-      if (document.visibilityState !== 'visible' || !this.auth.connected()) return;
+    const wake = (event: Event) => {
+      const status = this.browserDeviceId()
+        ? 'device ready'
+        : this.browserPlayerLoading()
+          ? 'connecting'
+          : 'no device';
+      this.log.record(
+        event.type +
+          ' · ' +
+          document.visibilityState +
+          ' · ' +
+          status +
+          (this.retryTimer !== undefined ? ' · retry pending' : '') +
+          (this.refreshingPlayback() ? ' · poll pending' : ''),
+      );
+      if (
+        event.type === 'offline' ||
+        event.type === 'pagehide' ||
+        document.visibilityState !== 'visible' ||
+        !this.auth.connected()
+      )
+        return;
+      this.log.expectPoll();
       if (this.browserDeviceId()) {
         void this.refreshPlayback();
       } else if (
@@ -288,6 +330,8 @@ export class App {
     document.addEventListener('visibilitychange', wake);
     window.addEventListener('pageshow', wake);
     window.addEventListener('online', wake);
+    window.addEventListener('offline', wake);
+    window.addEventListener('pagehide', wake);
 
     // Stop the timer when Angular destroys this component.
     inject(DestroyRef).onDestroy(() => {
@@ -295,6 +339,8 @@ export class App {
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('pageshow', wake);
       window.removeEventListener('online', wake);
+      window.removeEventListener('offline', wake);
+      window.removeEventListener('pagehide', wake);
       this.history()?.close();
       window.clearTimeout(this.retryTimer);
       window.clearInterval(timer);
@@ -547,6 +593,15 @@ export class App {
     const revision = this.playbackRevision;
     try {
       const state = await this.api.getPlaybackState();
+      this.log.poll(
+        !state
+          ? 'no active device'
+          : !state.device?.id
+            ? 'device unknown'
+            : state.device.id === this.browserDeviceId()
+              ? 'browser device'
+              : 'other device',
+      );
       // A delayed response must never overwrite a newer SDK event or tap.
       if (revision === this.playbackRevision) {
         // The account-wide poll can report a different Spotify device.
@@ -596,6 +651,7 @@ export class App {
   offerReload = signal(false);
 
   reloadApp() {
+    this.log.record('Reload requested');
     window.location.reload();
   }
 
@@ -641,6 +697,7 @@ export class App {
   }
 
   reconnect() {
+    this.log.record('Manual reconnect');
     this.retries = 0;
     this.offerReload.set(false);
     this.restartPlayer();
@@ -655,11 +712,13 @@ export class App {
     if (this.destroyed || !this.auth.connected() || this.browserDeviceId()) return;
     if (this.retries >= 2) {
       this.releasePlayer();
+      this.log.record('Retry limit reached');
       this.offerReload.set(true);
       this.browserPlayerStatus.set('Spotify could not reconnect. Retry or reload the app.');
       return;
     }
     this.retries++;
+    this.log.record('Automatic retry ' + this.retries);
     this.restartPlayer();
   }
 
@@ -669,6 +728,7 @@ export class App {
       this.retryConnection();
       return;
     }
+    this.log.record('Retry scheduled in 5s');
     this.retryTimer = window.setTimeout(() => {
       // Leave the retry pending until the phone returns to the foreground.
       if (document.visibilityState === 'visible') this.retryConnection();
@@ -690,6 +750,7 @@ export class App {
       return;
     }
 
+    this.log.record('Preparing SDK');
     this.browserPlayerLoading.set(true);
     this.browserPlayerStatus.set('Loading Spotify SDK…');
 
@@ -705,6 +766,7 @@ export class App {
             window.onSpotifyWebPlaybackSDKReady = () => {};
           };
           const fail = (message: string) => {
+            this.log.record('SDK download failed or timed out');
             cleanup();
             script.remove();
             reject(new Error(message));
@@ -724,20 +786,24 @@ export class App {
       }
 
       if (this.destroyed || !this.auth.connected()) return;
+      this.log.record('SDK loaded');
       this.browserPlayerStatus.set('Connecting to Spotify…');
       let sdkToken: string | undefined;
       const player = new Spotify.Player({
         name: 'SpotiSqz browser',
         getOAuthToken: (callback) => {
+          this.log.record('SDK requested token');
           void this.auth
             .token()
             .then((token) => {
               if (player !== this.browserPlayer) return;
+              this.log.record('SDK token supplied');
               sdkToken = token;
               callback(token);
             })
             .catch((error) => {
               if (player !== this.browserPlayer) return;
+              this.log.record('SDK token unavailable');
               this.browserPlayerStatus.set(String(error));
               this.browserDeviceId.set(null);
               this.finishStartup();
@@ -755,6 +821,7 @@ export class App {
         this.cancelRetry();
         this.retries = 0;
         this.offerReload.set(false);
+        this.log.record('SDK ready');
         this.browserDeviceId.set(device_id);
         this.browserPlayerStatus.set('');
       });
@@ -782,6 +849,7 @@ export class App {
         if (player !== this.browserPlayer) return;
         this.finishStartup();
         this.browserDeviceId.set(null);
+        this.log.record('SDK not_ready');
         this.browserPlayerStatus.set('Reconnecting player…');
         this.retryLater();
       });
@@ -792,9 +860,16 @@ export class App {
         this.browserDeviceId.set(null);
         this.browserPlayerStatus.set(message);
       };
-      player.addListener('initialization_error', failed);
-      player.addListener('account_error', failed);
+      player.addListener('initialization_error', (error) => {
+        this.log.record('SDK initialization_error');
+        failed(error);
+      });
+      player.addListener('account_error', (error) => {
+        this.log.record('SDK account_error');
+        failed(error);
+      });
       player.addListener('authentication_error', (error) => {
+        if (player === this.browserPlayer) this.log.record('SDK authentication_error');
         if (player !== this.browserPlayer) return;
         failed(error);
         // Avoid reconnecting with the same rejected credentials.
@@ -804,9 +879,11 @@ export class App {
         this.retryLater();
       });
       player.addListener('playback_error', ({ message }) => {
+        if (player === this.browserPlayer) this.log.record('SDK playback_error');
         if (player === this.browserPlayer) this.browserPlayerStatus.set(message);
       });
       player.addListener('autoplay_failed', () => {
+        if (player === this.browserPlayer) this.log.record('SDK autoplay_failed');
         if (player === this.browserPlayer) this.browserPlayerStatus.set('Audio blocked. Tap Play.');
       });
 
@@ -820,15 +897,22 @@ export class App {
       };
       this.readyDeadline = Date.now() + 15000;
       this.readyTimer = window.setTimeout(() => {
+        this.log.record('SDK ready timeout');
         connectionFailed('Spotify did not provide a browser device ID. Retrying…');
       }, 15000);
+      this.log.record('SDK connect called');
       void player
         .connect()
         .then((connected) => {
+          if (player === this.browserPlayer) this.log.record('SDK connect returned ' + connected);
           if (!connected) connectionFailed('Spotify connection failed. Retrying…');
         })
-        .catch((error) => connectionFailed(String(error)));
+        .catch((error) => {
+          if (player === this.browserPlayer) this.log.record('SDK connect rejected');
+          connectionFailed(String(error));
+        });
     } catch (error) {
+      this.log.record('SDK setup failed');
       this.releasePlayer();
       this.browserPlayerStatus.set(String(error));
       this.retryLater();
@@ -844,10 +928,12 @@ export class App {
     let undo: (() => void) | undefined;
     this.browserPlayerStatus.set('');
     try {
+      this.log.record('Playback requested · activating audio');
       // Invoke this directly from the button click, before any network wait.
       // This supplies the user interaction iOS requires for audio.
       await player.activateElement();
 
+      this.log.record('Audio activated · sending play request');
       if (entries) undo = this.history()?.startQueue(entries, index);
       const response = await this.auth.request(
         `https://api.spotify.com/v1/me/player/play?device_id=${encodeURIComponent(deviceId)}`,
@@ -866,6 +952,7 @@ export class App {
         },
       );
 
+      this.log.record('Play request HTTP ' + response.status);
       if (!response.ok) {
         if (response.status === 404) {
           this.browserDeviceId.set(null);
@@ -875,6 +962,7 @@ export class App {
         throw new Error(`Playback failed (${response.status}). Tap the track to retry.`);
       }
     } catch (error) {
+      this.log.record('Playback request failed');
       undo?.();
       this.browserPlayerStatus.set(String(error));
     }
@@ -884,12 +972,14 @@ export class App {
   async togglePlayback() {
     const player = this.browserPlayer;
     if (!player || this.toggling()) return;
+    this.log.record('Toggle requested');
     this.toggling.set(true);
     this.playbackRevision++;
     try {
       await player.activateElement();
       if (player !== this.browserPlayer) return;
       await player.togglePlay();
+      this.log.record('SDK toggle resolved');
       if (player !== this.browserPlayer) return;
       this.browserPlayerStatus.set('');
       const revision = this.playbackRevision;
@@ -897,6 +987,7 @@ export class App {
       if (state && player === this.browserPlayer && revision === this.playbackRevision)
         this.browserPlaying.set(!state.paused);
     } catch (error) {
+      this.log.record('SDK toggle failed');
       if (player === this.browserPlayer) this.browserPlayerStatus.set(String(error));
     } finally {
       this.toggling.set(false);
