@@ -106,11 +106,15 @@ p {
 .playlist-link {
   display: block;
   width: 100%;
-  padding: 3px 0;
+  padding: 7px 0;
   border: 0;
   background: transparent;
   color: #174e77;
   font: inherit;
+  font-size: 14px;
+  text-decoration: underline;
+  text-decoration-color: #6995b5;
+  text-underline-offset: 3px;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
