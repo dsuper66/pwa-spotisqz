@@ -144,6 +144,7 @@ export class App {
   // Separate the current playback position from the clicked selection.
   playingIndex = signal<number | null>(null);
   refreshingPlayback = signal(false);
+  private pollSequence = 0;
 
   // Navigation clears the grid selection, but playback belongs to the player.
   browserPlaying = signal(false);
@@ -370,6 +371,7 @@ export class App {
       this.pausedAway = undefined;
       if (this.browserDeviceId()) {
         const longPause = away && Date.now() - away.since > 30000 && !this.browserPlaying();
+        if (longPause) this.log.record('Checking playback after long pause');
         void this.refreshPlayback(longPause ? away.view : undefined);
       } else if (
         this.retryTimer !== undefined ||
@@ -425,6 +427,8 @@ export class App {
 
   recoveredIndex = signal<number | null>(null);
   private autoplayUntil = 0;
+  // Spotify can report playback before the browser rejects audio output.
+  private autoplayAttempt?: { index: number; blocked: boolean };
 
   private readRecovery(): Recovery | null {
     const raw = sessionStorage.getItem(this.recoveryKey);
@@ -458,6 +462,7 @@ export class App {
       document.visibilityState !== 'visible'
     )
       return;
+    this.autoplayAttempt = { index, blocked: false };
     this.log.record('Attempting recovered track after reload');
     await this.playTrack(index, undefined, true);
   }
@@ -605,6 +610,7 @@ export class App {
     if (!track || this.startingPlayback()) return;
 
     if (!recovered) {
+      this.autoplayAttempt = undefined;
       this.autoplayUntil = 0;
       this.recoveredIndex.set(null);
     }
@@ -660,11 +666,23 @@ export class App {
     playing: boolean,
     position: number | null,
   ) {
+    const attempt = this.autoplayAttempt;
+    if (attempt && item) {
+      const uri = this.tracks()[attempt.index]?.uri;
+      if (uri === item.uri || uri === item.linked_from?.uri) {
+        if (attempt.blocked) {
+          this.browserPlaying.set(false);
+          return;
+        }
+      } else if (playing && this.recoveredIndex() === null) {
+        this.autoplayAttempt = undefined;
+      }
+    }
     const recovered = this.recoveredIndex();
     if (playing && recovered !== null && item) {
       const uri = this.tracks()[recovered]?.uri;
       if (uri && (uri === item.uri || uri === item.linked_from?.uri)) {
-        this.log.record('Recovered track playing');
+        this.log.record('Spotify reports recovered track playing');
         this.autoplayUntil = 0;
         this.recoveredIndex.set(null);
       }
@@ -731,13 +749,21 @@ export class App {
   }
 
   async refreshPlayback(wakeView?: Recovery) {
-    if (this.refreshingPlayback() || !this.auth.connected()) return;
+    if (!this.auth.connected()) return;
+    // A request suspended with the page predates the wake. Its response
+    // must neither displace the wake check nor release the new poll's lock.
+    if (this.refreshingPlayback()) {
+      if (!wakeView) return;
+      this.log.record('Wake check superseded pending poll');
+    }
+    const poll = ++this.pollSequence;
     this.refreshingPlayback.set(true);
     const revision = this.playbackRevision;
     const navigation = this.playlistRevision;
     const started = Date.now();
     try {
       const state = await this.api.getPlaybackState();
+      if (poll !== this.pollSequence) return;
       this.log.poll(
         !state
           ? 'no active device'
@@ -784,9 +810,10 @@ export class App {
         );
       }
     } catch {
+      if (wakeView) this.log.record('Wake check failed · skipping reload');
       // Keep the last highlight during transient polling failures.
     } finally {
-      this.refreshingPlayback.set(false);
+      if (poll === this.pollSequence) this.refreshingPlayback.set(false);
     }
   }
 
@@ -798,6 +825,7 @@ export class App {
   }
 
   private clearSelection() {
+    this.autoplayAttempt = undefined;
     this.autoplayUntil = 0;
     this.recoveredIndex.set(null);
     this.pendingPlay = undefined;
@@ -1068,9 +1096,19 @@ export class App {
         if (player === this.browserPlayer) this.browserPlayerStatus.set(message);
       });
       player.addListener('autoplay_failed', () => {
-        if (player === this.browserPlayer) this.log.record('SDK autoplay_failed');
-        if (player === this.browserPlayer && this.recoveredIndex() === null)
+        if (player !== this.browserPlayer) return;
+        this.log.record('SDK autoplay_failed');
+        const attempt = this.autoplayAttempt;
+        if (attempt && this.tracks()[attempt.index]) {
+          attempt.blocked = true;
+          this.browserPlaying.set(false);
+          this.playingIndex.set(null);
+          this.selectedIndex.set(attempt.index);
+          this.recoveredIndex.set(attempt.index);
+          this.log.record('Audio blocked · restored one-tap playback');
+        } else {
           this.browserPlayerStatus.set('Audio blocked. Tap Play.');
+        }
       });
 
       // connect() can resolve before Spotify assigns a device ID.
@@ -1285,6 +1323,10 @@ export class App {
 
   // Ask the SDK to toggle its actual state, even if the icon is one event behind.
   async togglePlayback() {
+    if (this.autoplayAttempt?.blocked) {
+      await this.playTrack(this.autoplayAttempt.index);
+      return;
+    }
     const player = this.browserPlayer;
     if (!player || this.toggling()) return;
     this.log.record('Toggle requested');

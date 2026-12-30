@@ -763,7 +763,7 @@ it.each(['playlist', 'day'])(
   },
 );
 
-it.each(['ready late', 'expired', 'removed', 'navigated'])(
+it.each(['ready late', 'late block', 'expired', 'removed', 'navigated'])(
   'guards recovery when the playlist loads first: %s',
   async (mode) => {
     const fixture = TestBed.createComponent(App);
@@ -775,6 +775,7 @@ it.each(['ready late', 'expired', 'removed', 'navigated'])(
         addListener(name: string, callback: Function) {
           listeners.set(name, callback);
         }
+        activateElement = vi.fn();
         connect() {
           return Promise.resolve(true);
         }
@@ -809,22 +810,35 @@ it.each(['ready late', 'expired', 'removed', 'navigated'])(
     if (mode === 'navigated') app.showPlaylists();
     await listeners.get('ready')!({ device_id: 'new' });
     await listeners.get('ready')!({ device_id: 'new' });
-    if (mode !== 'ready late') {
+    if (mode !== 'ready late' && mode !== 'late block') {
       expect(request).not.toHaveBeenCalled();
       return;
     }
     expect(request).toHaveBeenCalledOnce();
     expect(JSON.parse(String(request.mock.calls[0][1]?.body)).offset.uri).toBe(track.uri);
     expect(app.recoveredIndex()).toBe(1);
+    const reportPlaying = () =>
+      listeners.get('player_state_changed')!({
+        paused: false,
+        position: 0,
+        context: playlist,
+        track_window: { current_track: track },
+      });
+    if (mode === 'late block') {
+      reportPlaying();
+      expect(app.recoveredIndex()).toBeNull();
+    }
     listeners.get('autoplay_failed')!();
+    reportPlaying();
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('.resume-track').textContent).toContain('Wanted');
-    listeners.get('player_state_changed')!({
-      paused: false,
-      position: 0,
-      context: playlist,
-      track_window: { current_track: track },
-    });
+    expect(app.recoveredIndex()).toBe(1);
+    expect(app.selectedIndex()).toBe(1);
+    expect(app.browserPlaying()).toBe(false);
+    expect(app.playingIndex()).toBeNull();
+    await app.togglePlayback();
+    expect(request).toHaveBeenCalledTimes(2);
+    reportPlaying();
     expect(app.recoveredIndex()).toBeNull();
     expect(app.playingIndex()).toBe(1);
   },
@@ -901,6 +915,49 @@ it.each([
     expect(request).not.toHaveBeenCalled();
   } finally {
     visibility.mockRestore();
+    clock.mockRestore();
+  }
+});
+
+it('a suspended poll cannot block or overwrite the fresh wake check', async () => {
+  const fixture = TestBed.createComponent(App);
+  await fixture.whenStable();
+  const app = fixture.componentInstance;
+  app.auth.connected.set(true);
+  app.browserDeviceId.set('browser');
+  const reload = vi.spyOn(app, 'reloadApp').mockImplementation(() => {});
+  let finishOld!: () => void;
+  let finishWake!: () => void;
+  const poll = vi
+    .spyOn(app.api, 'getPlaybackState')
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishOld = () =>
+            resolve({ is_playing: true, context: null, item: null, device: { id: 'browser' } });
+        }),
+    )
+    .mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finishWake = () => resolve(null);
+        }),
+    );
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(100000);
+  try {
+    const old = app.refreshPlayback();
+    window.dispatchEvent(new Event('pagehide'));
+    clock.mockReturnValue(887000);
+    window.dispatchEvent(new Event('pageshow'));
+    expect(poll).toHaveBeenCalledTimes(2);
+    finishOld();
+    await old;
+    expect(app.refreshingPlayback()).toBe(true);
+    expect(app.browserPlaying()).toBe(false);
+    finishWake();
+    await fixture.whenStable();
+    expect(reload).toHaveBeenCalledOnce();
+  } finally {
     clock.mockRestore();
   }
 });
