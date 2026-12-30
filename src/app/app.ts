@@ -24,6 +24,15 @@ import { ListeningHistory, localDay, Play } from './history';
 
 import { ConnectionLog } from './connection-log';
 
+interface Recovery {
+  playlist?: string;
+  day?: string;
+  playedAt?: number;
+  uri: string;
+  index: number;
+  expires: number;
+}
+
 @Component({
   selector: 'app-root',
   standalone: true,
@@ -383,6 +392,39 @@ export class App {
     });
   }
 
+  recoveredIndex = signal<number | null>(null);
+  private autoplayUntil = 0;
+
+  private readRecovery(): Recovery | null {
+    const raw = sessionStorage.getItem(this.recoveryKey);
+    sessionStorage.removeItem(this.recoveryKey);
+    if (!raw) return null;
+    try {
+      const saved = JSON.parse(raw);
+      return saved && typeof saved.uri === 'string' && Number.isInteger(saved.index) ? saved : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // The SDK and playlist requests can finish in either order. Consume the
+  // automatic attempt before sending it so repeated ready events are harmless.
+  private async resumeRecoveredTrack() {
+    const index = this.recoveredIndex();
+    if (index === null || !this.autoplayUntil || !this.browserDeviceId()) return;
+    const expires = this.autoplayUntil;
+    this.autoplayUntil = 0;
+    if (
+      !this.auth.connected() ||
+      this.destroyed ||
+      Date.now() >= expires ||
+      document.visibilityState !== 'visible'
+    )
+      return;
+    this.log.record('Attempting recovered track after reload');
+    await this.playTrack(index, undefined, true);
+  }
+
   // Rebuild the display after a page reload.
   async restoreDisplay(): Promise<void> {
     try {
@@ -398,19 +440,17 @@ export class App {
       // Tapping a track will still provide the interaction needed for audio.
       void this.enableBrowserPlayer();
 
-      // Consume once; never start audio automatically after reloading on iOS.
-      const recovery = sessionStorage.getItem(this.recoveryKey);
-      sessionStorage.removeItem(this.recoveryKey);
+      const recovery = this.readRecovery();
       const loading = this.loadPlaylists();
       const navigation = this.playlistRevision;
       await loading;
       if (navigation !== this.playlistRevision || !this.auth.connected()) return;
 
-      if (recovery?.startsWith('day:')) {
+      if (recovery?.day) {
         await this.historyReady;
         if (navigation !== this.playlistRevision || !this.auth.connected()) return;
         this.showHistory();
-        await this.selectDay(recovery.slice(4));
+        await this.selectDay(recovery.day);
       }
       const playlistId = sessionStorage.getItem('spotify-selected-playlist');
 
@@ -419,8 +459,29 @@ export class App {
       if (playlist) {
         await this.selectPlaylist(playlist);
       }
-      if (recovery && this.inTracks() && this.tracks().length) {
-        this.playlistStatus.set('Player reloaded. Tap a track to play.');
+      if (recovery && this.inTracks()) {
+        const daily = this.daily();
+        if (
+          daily ? daily[0].day !== recovery.day : this.selectedPlaylist()?.id !== recovery.playlist
+        )
+          return;
+        // A changed playlist must never cause the wrong track to play.
+        const matches = (track: SpotifyTrack, i: number) =>
+          track.uri === recovery.uri && (!daily || daily[i].playedAt === recovery.playedAt);
+        const tracks = this.tracks();
+        const index =
+          tracks[recovery.index] && matches(tracks[recovery.index], recovery.index)
+            ? recovery.index
+            : tracks.findIndex(matches);
+        if (index < 0) {
+          this.playlistStatus.set('The requested track is no longer available.');
+          return;
+        }
+        this.selectedIndex.set(index);
+        this.recoveredIndex.set(index);
+        this.autoplayUntil = recovery.expires;
+        this.restoringDisplay.set(false);
+        await this.resumeRecoveredTrack();
       }
     } finally {
       // Reveal the correct grid, even if restoration fails.
@@ -500,11 +561,15 @@ export class App {
   // Select the tapped track, then play it through our browser player.
   private pendingPlay?: { index: number; expires: number };
 
-  async playTrack(index: number, retryUntil?: number): Promise<void> {
+  async playTrack(index: number, retryUntil?: number, recovered = false): Promise<void> {
     const track = this.tracks()[index];
 
     if (!track || this.startingPlayback()) return;
 
+    if (!recovered) {
+      this.autoplayUntil = 0;
+      this.recoveredIndex.set(null);
+    }
     this.playbackRevision++;
     this.selectedIndex.set(index);
     this.playlistStatus.set('');
@@ -523,7 +588,7 @@ export class App {
     this.startingPlayback.set(true);
 
     try {
-      await this.startTrack(track, index, retryUntil);
+      await this.startTrack(track, index, retryUntil, recovered);
     } finally {
       this.startingPlayback.set(false);
     }
@@ -557,6 +622,15 @@ export class App {
     playing: boolean,
     position: number | null,
   ) {
+    const recovered = this.recoveredIndex();
+    if (playing && recovered !== null && item) {
+      const uri = this.tracks()[recovered]?.uri;
+      if (uri && (uri === item.uri || uri === item.linked_from?.uri)) {
+        this.log.record('Recovered track playing');
+        this.autoplayUntil = 0;
+        this.recoveredIndex.set(null);
+      }
+    }
     this.current.set(item ? { context, item } : null);
     const daily = this.daily();
     if (!daily) this.applyPlayback(context, item?.uri, item?.linked_from?.uri ?? undefined);
@@ -663,6 +737,8 @@ export class App {
   }
 
   private clearSelection() {
+    this.autoplayUntil = 0;
+    this.recoveredIndex.set(null);
     this.pendingPlay = undefined;
     this.restoringDisplay.set(false);
     this.loadingTracks.set(null);
@@ -858,6 +934,7 @@ export class App {
         this.log.record('SDK ready');
         this.browserDeviceId.set(device_id);
         this.browserPlayerStatus.set('');
+        if (this.autoplayUntil) await this.resumeRecoveredTrack();
         const pending = this.pendingPlay;
         this.pendingPlay = undefined;
         if (pending && this.auth.connected()) {
@@ -929,7 +1006,8 @@ export class App {
       });
       player.addListener('autoplay_failed', () => {
         if (player === this.browserPlayer) this.log.record('SDK autoplay_failed');
-        if (player === this.browserPlayer) this.browserPlayerStatus.set('Audio blocked. Tap Play.');
+        if (player === this.browserPlayer && this.recoveredIndex() === null)
+          this.browserPlayerStatus.set('Audio blocked. Tap Play.');
       });
 
       // connect() can resolve before Spotify assigns a device ID.
@@ -1014,7 +1092,12 @@ export class App {
     return false;
   }
 
-  private async startTrack(track: SpotifyTrack, index: number, retryUntil?: number) {
+  private async startTrack(
+    track: SpotifyTrack,
+    index: number,
+    retryUntil: number | undefined,
+    recovered: boolean,
+  ) {
     const retry = retryUntil !== undefined;
     const player = this.browserPlayer;
     const deviceId = this.browserDeviceId();
@@ -1024,11 +1107,12 @@ export class App {
     let undo: (() => void) | undefined;
     this.browserPlayerStatus.set('');
     try {
-      this.log.record('Playback requested · activating audio');
-      // Invoke this directly from the button click, before any network wait.
-      // This supplies the user interaction iOS requires for audio.
-      await player.activateElement();
-
+      // Only a real tap can unlock audio on iOS. After reload send the
+      // request directly and retain a one-tap fallback until playback is observed.
+      if (!recovered) {
+        this.log.record('Playback requested · activating audio');
+        await player.activateElement();
+      }
       if (player !== this.browserPlayer || this.tracks()[index] !== track) return;
       if (retryUntil !== undefined) {
         const valid = () =>
@@ -1049,7 +1133,9 @@ export class App {
         if (!ready) throw new Error('Replacement device unavailable');
         this.browserPlayerStatus.set('');
       }
-      this.log.record('Audio activated · sending play request');
+      this.log.record(
+        recovered ? 'Sending recovered play request' : 'Audio activated · sending play request',
+      );
       if (entries) undo = this.history()?.startQueue(entries, index);
       const response = await this.auth.request(
         `https://api.spotify.com/v1/me/player/play?device_id=${encodeURIComponent(deviceId)}`,
@@ -1071,6 +1157,11 @@ export class App {
       this.log.record('Play request HTTP ' + response.status);
       if (response.ok && player === this.browserPlayer) this.backgrounded = false;
       if (!response.ok) {
+        if (recovered) {
+          undo?.();
+          this.log.record('Recovered request rejected · waiting for tap');
+          return;
+        }
         if (response.status === 404) {
           // Never store Spotify's raw message, which can contain identifiers.
           const body = await response.json().catch(() => null);
@@ -1096,7 +1187,14 @@ export class App {
             this.backgrounded = false;
             sessionStorage.setItem(
               this.recoveryKey,
-              entries ? 'day:' + entries[0].day : 'playlist',
+              JSON.stringify({
+                playlist: playlist?.id,
+                day: entries?.[index].day,
+                playedAt: entries?.[index].playedAt,
+                uri: track.uri,
+                index,
+                expires: Date.now() + 30000,
+              }),
             );
             this.log.record('Device rejected after wake · reloading once');
             this.reloadApp();

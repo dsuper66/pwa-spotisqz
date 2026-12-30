@@ -701,7 +701,7 @@ it.each(['success', 'second 404', 'home', 'expired', 'inactive', 'restricted'])(
 );
 
 it.each(['playlist', 'day'])(
-  'reloads once for a device 404 after wake and restores the %s without autoplay',
+  'reloads once for a device 404 after wake and restores and requests the selected %s track once',
   async (view) => {
     const fixture = TestBed.createComponent(App);
     await fixture.whenStable();
@@ -753,8 +753,79 @@ it.each(['playlist', 'day'])(
     expect(app.tracks()).toEqual([entry]);
     expect(!!app.daily()).toBe(view === 'day');
     expect(sessionStorage.getItem('spotify-recovery-view')).toBeNull();
-    expect(request).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(request.mock.calls[1][1]?.body).toEqual(request.mock.calls[0][1]?.body);
+    expect(app.recoveredIndex()).toBe(0);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.resume-track').textContent).toContain('A');
     await app.playTrack(0);
     expect(reload).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(['ready late', 'expired', 'removed', 'navigated'])(
+  'guards recovery when the playlist loads first: %s',
+  async (mode) => {
+    const fixture = TestBed.createComponent(App);
+    await fixture.whenStable();
+    const app = fixture.componentInstance;
+    const listeners = new Map<string, Function>();
+    vi.stubGlobal('Spotify', {
+      Player: class {
+        addListener(name: string, callback: Function) {
+          listeners.set(name, callback);
+        }
+        connect() {
+          return Promise.resolve(true);
+        }
+        disconnect() {}
+      },
+    });
+    const playlist = { id: '1', uri: 'spotify:playlist:1', name: 'Test' };
+    const track = { name: 'Wanted', uri: 'spotify:track:a' };
+    sessionStorage.setItem('spotify-selected-playlist', '1');
+    sessionStorage.setItem(
+      'spotify-recovery-view',
+      JSON.stringify({
+        playlist: '1',
+        uri: track.uri,
+        index: 0,
+        expires: Date.now() + (mode === 'expired' ? -1 : 30000),
+      }),
+    );
+    app.auth.connected.set(true);
+    vi.spyOn(app, 'openHistory').mockResolvedValue();
+    vi.spyOn(app.api, 'getPlaylists').mockResolvedValue([playlist]);
+    vi.spyOn(app.api, 'getPlaylistTracks').mockResolvedValue([
+      { name: 'Other', uri: 'spotify:track:b' },
+      ...(mode === 'removed' ? [] : [track]),
+    ]);
+    vi.spyOn(app.api, 'getPlaybackState').mockResolvedValue(null);
+    const request = vi
+      .spyOn(app.auth, 'request')
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    await app.restoreDisplay();
+    expect(request).not.toHaveBeenCalled();
+    if (mode === 'navigated') app.showPlaylists();
+    await listeners.get('ready')!({ device_id: 'new' });
+    await listeners.get('ready')!({ device_id: 'new' });
+    if (mode !== 'ready late') {
+      expect(request).not.toHaveBeenCalled();
+      return;
+    }
+    expect(request).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body)).offset.uri).toBe(track.uri);
+    expect(app.recoveredIndex()).toBe(1);
+    listeners.get('autoplay_failed')!();
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('.resume-track').textContent).toContain('Wanted');
+    listeners.get('player_state_changed')!({
+      paused: false,
+      position: 0,
+      context: playlist,
+      track_window: { current_track: track },
+    });
+    expect(app.recoveredIndex()).toBeNull();
+    expect(app.playingIndex()).toBe(1);
   },
 );

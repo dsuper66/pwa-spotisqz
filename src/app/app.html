@@ -82,6 +82,11 @@
 </div>
 
 @if (auth.connected()) {
+  @if (recoveredIndex() !== null && browserDeviceId() && !startingPlayback()) {
+    <button class="resume-track" (click)="playTrack(recoveredIndex()!)">
+      ▶ Tap to play {{ tracks()[recoveredIndex()!]?.name }}
+    </button>
+  }
   @if (playlistFailed()) {
     <button (click)="restoreDisplay()">Retry playlists</button>
   }
