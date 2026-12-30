@@ -829,3 +829,78 @@ it.each(['ready late', 'expired', 'removed', 'navigated'])(
     expect(app.playingIndex()).toBe(1);
   },
 );
+
+it.each([
+  'paused',
+  'brief',
+  'playing',
+  'lock screen resume',
+  'offline poll',
+  'history list',
+  'history day',
+])('checks playback before a foreground reload: %s', async (mode) => {
+  const fixture = TestBed.createComponent(App);
+  await fixture.whenStable();
+  const app = fixture.componentInstance;
+  app.auth.connected.set(true);
+  app.browserDeviceId.set('browser');
+  const playlist = { id: '1', name: 'Test', uri: 'spotify:playlist:1' };
+  const entry = { id: 'a', uri: 'spotify:track:a', name: 'A', day: '2026-12-30', playedAt: 1 };
+  const { IDBFactory, IDBKeyRange } = await import('fake-indexeddb');
+  vi.stubGlobal('indexedDB', new IDBFactory());
+  vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+  vi.spyOn(app.api, 'getProfile').mockResolvedValue({ account: 'test', username: 'Test' });
+  await app.openHistory();
+  await app.history()!.observe({ track: entry, position: 0, playing: true });
+  vi.spyOn(app.api, 'getPlaylists').mockResolvedValue([playlist]);
+  vi.spyOn(app.api, 'getPlaylistTracks').mockResolvedValue([entry]);
+  vi.spyOn(app, 'enableBrowserPlayer').mockResolvedValue();
+  const request = vi.spyOn(app.auth, 'request');
+  const poll = vi.spyOn(app.api, 'getPlaybackState').mockResolvedValue(null);
+  if (mode.startsWith('history')) {
+    app.showHistory();
+    if (mode === 'history day') await app.selectDay(entry.day);
+  } else await app.selectPlaylist(playlist);
+  await fixture.whenStable();
+  app.playingIndex.set(mode === 'history list' ? null : 0);
+  app.browserPlaying.set(mode === 'playing');
+  if (mode === 'offline poll') poll.mockRejectedValueOnce(new Error('offline'));
+  if (mode === 'lock screen resume')
+    poll.mockResolvedValueOnce({
+      is_playing: true,
+      context: playlist,
+      item: entry,
+      device: { id: 'browser' },
+    });
+  const reload = vi.spyOn(app, 'reloadApp').mockImplementation(() => {});
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(100000);
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  try {
+    document.dispatchEvent(new Event('visibilitychange'));
+    clock.mockReturnValue(mode === 'brief' ? 130000 : 131000);
+    visibility.mockReturnValue('visible');
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('pageshow'));
+    await Promise.resolve();
+    await Promise.resolve();
+    if (mode !== 'paused' && !mode.startsWith('history')) {
+      expect(reload).not.toHaveBeenCalled();
+      return;
+    }
+    expect(reload).toHaveBeenCalledOnce();
+    app.tracks.set([]);
+    app.selectedPlaylist.set(null);
+    app.daily.set(null);
+    app.playingIndex.set(null);
+    app.historyView.set(false);
+    await app.restoreDisplay();
+    expect(app.historyView()).toBe(mode.startsWith('history'));
+    expect(app.daily()?.[0].day).toBe(mode === 'history day' ? entry.day : undefined);
+    expect(app.selectedIndex()).toBe(mode === 'history list' ? null : 0);
+    expect(app.recoveredIndex()).toBeNull();
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    visibility.mockRestore();
+    clock.mockRestore();
+  }
+});

@@ -28,8 +28,9 @@ interface Recovery {
   playlist?: string;
   day?: string;
   playedAt?: number;
-  uri: string;
-  index: number;
+  historyView?: boolean;
+  uri?: string | null;
+  index?: number;
   expires: number;
 }
 
@@ -287,6 +288,21 @@ export class App {
   private backgrounded = false;
   private readonly recoveryKey = 'spotify-recovery-view';
 
+  private pausedAway?: { since: number; view: Recovery };
+
+  private rememberView(index: number | null, expires = 0): Recovery {
+    const entries = this.daily();
+    return {
+      historyView: this.historyView(),
+      playlist: this.selectedPlaylist()?.id,
+      day: entries?.[0]?.day,
+      playedAt: index === null ? undefined : entries?.[index]?.playedAt,
+      index: index ?? undefined,
+      uri: index === null ? undefined : this.tracks()[index]?.uri,
+      expires,
+    };
+  }
+
   constructor() {
     this.log.record(
       'App opened · ' +
@@ -315,6 +331,18 @@ export class App {
         (event.type === 'pagehide' || document.visibilityState === 'hidden')
       ) {
         this.backgrounded = true;
+        // Both pagehide and visibilitychange can fire for one interruption.
+        if (
+          !this.browserPlaying() &&
+          !this.startingPlayback() &&
+          !this.restoringDisplay() &&
+          !this.loadingTracks()
+        ) {
+          this.pausedAway ??= {
+            since: Date.now(),
+            view: this.rememberView(this.selectedIndex() ?? this.playingIndex()),
+          };
+        }
       }
       const status = this.browserDeviceId()
         ? 'device ready'
@@ -338,8 +366,11 @@ export class App {
       )
         return;
       this.log.expectPoll();
+      const away = this.pausedAway;
+      this.pausedAway = undefined;
       if (this.browserDeviceId()) {
-        void this.refreshPlayback();
+        const longPause = away && Date.now() - away.since > 30000 && !this.browserPlaying();
+        void this.refreshPlayback(longPause ? away.view : undefined);
       } else if (
         this.retryTimer !== undefined ||
         (this.readyDeadline && Date.now() >= this.readyDeadline)
@@ -401,7 +432,13 @@ export class App {
     if (!raw) return null;
     try {
       const saved = JSON.parse(raw);
-      return saved && typeof saved.uri === 'string' && Number.isInteger(saved.index) ? saved : null;
+      if (!saved || typeof saved.expires !== 'number') return null;
+      if (
+        saved.index !== undefined &&
+        (!Number.isInteger(saved.index) || typeof saved.uri !== 'string')
+      )
+        return null;
+      return saved;
     } catch {
       return null;
     }
@@ -446,11 +483,11 @@ export class App {
       await loading;
       if (navigation !== this.playlistRevision || !this.auth.connected()) return;
 
-      if (recovery?.day) {
+      if (recovery?.historyView || recovery?.day) {
         await this.historyReady;
         if (navigation !== this.playlistRevision || !this.auth.connected()) return;
         this.showHistory();
-        await this.selectDay(recovery.day);
+        if (recovery.day) await this.selectDay(recovery.day);
       }
       const playlistId = sessionStorage.getItem('spotify-selected-playlist');
 
@@ -459,7 +496,7 @@ export class App {
       if (playlist) {
         await this.selectPlaylist(playlist);
       }
-      if (recovery && this.inTracks()) {
+      if (recovery?.index !== undefined && this.inTracks()) {
         const daily = this.daily();
         if (
           daily ? daily[0].day !== recovery.day : this.selectedPlaylist()?.id !== recovery.playlist
@@ -478,6 +515,7 @@ export class App {
           return;
         }
         this.selectedIndex.set(index);
+        if (!recovery.expires) return; // Passive wake: remember the tile without starting music.
         this.recoveredIndex.set(index);
         this.autoplayUntil = recovery.expires;
         this.restoringDisplay.set(false);
@@ -692,10 +730,12 @@ export class App {
     }
   }
 
-  async refreshPlayback() {
+  async refreshPlayback(wakeView?: Recovery) {
     if (this.refreshingPlayback() || !this.auth.connected()) return;
     this.refreshingPlayback.set(true);
     const revision = this.playbackRevision;
+    const navigation = this.playlistRevision;
+    const started = Date.now();
     try {
       const state = await this.api.getPlaybackState();
       this.log.poll(
@@ -709,6 +749,27 @@ export class App {
       );
       // A delayed response must never overwrite a newer SDK event or tap.
       if (revision === this.playbackRevision) {
+        // Confirm the phone has not resumed playback from the lock screen.
+        // Never reload on a slow/failed poll, after navigation or after a new command.
+        if (
+          wakeView &&
+          !state?.is_playing &&
+          !this.browserPlaying() &&
+          this.browserDeviceId() &&
+          !this.destroyed &&
+          this.auth.connected() &&
+          navigator.onLine &&
+          document.visibilityState === 'visible' &&
+          navigation === this.playlistRevision &&
+          Date.now() - started < 5000 &&
+          !this.toggling() &&
+          !this.startingPlayback()
+        ) {
+          sessionStorage.setItem(this.recoveryKey, JSON.stringify(wakeView));
+          this.log.record('Paused in background over 30s · pre-emptive reload');
+          this.reloadApp();
+          return;
+        }
         // The account-wide poll can report a different Spotify device.
         if (!state || state.device?.id) {
           this.browserPlaying.set(
@@ -740,6 +801,7 @@ export class App {
     this.autoplayUntil = 0;
     this.recoveredIndex.set(null);
     this.pendingPlay = undefined;
+    this.pausedAway = undefined;
     this.restoringDisplay.set(false);
     this.loadingTracks.set(null);
     this.daily.set(null);
@@ -951,6 +1013,7 @@ export class App {
       player.addListener('player_state_changed', (state) => {
         if (player !== this.browserPlayer || state?.loading) return;
         this.browserPlaying.set(state?.paused === false);
+        if (this.browserPlaying()) this.pausedAway = undefined;
         if (!state) {
           this.playbackRevision++;
           this.current.set(null);
@@ -1187,14 +1250,7 @@ export class App {
             this.backgrounded = false;
             sessionStorage.setItem(
               this.recoveryKey,
-              JSON.stringify({
-                playlist: playlist?.id,
-                day: entries?.[index].day,
-                playedAt: entries?.[index].playedAt,
-                uri: track.uri,
-                index,
-                expires: Date.now() + 30000,
-              }),
+              JSON.stringify(this.rememberView(index, Date.now() + 30000)),
             );
             this.log.record('Device rejected after wake · reloading once');
             this.reloadApp();
