@@ -65,12 +65,13 @@
   text-align: center;
 }
 
-/* Green marks the current track, including when paused. */
+/* Green marks active browser playback. */
 .track-square.playing {
   background: #a6dfb4;
 }
 
 /* A fresh request takes priority, even when restarting the current track. */
+.track-square.paused,
 .track-square.selected {
   background: #f3a8af;
 }

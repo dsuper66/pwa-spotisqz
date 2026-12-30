@@ -52,6 +52,7 @@ it('keeps a request pink until the matching playlist and track are confirmed', a
   ]);
   const tiles = fixture.nativeElement.querySelectorAll('.track-square');
   tiles[1].click();
+  app.browserPlaying.set(true);
   app.applyPlayback('list', 'a');
   fixture.detectChanges();
   expect(tiles[0].classList.contains('playing')).toBe(true);
@@ -484,9 +485,16 @@ it('follows the browser player and opens the current playlist from Home without 
   await fixture.whenStable();
   expect(toggle).toHaveBeenCalledTimes(2);
   expect(app.browserPlaying()).toBe(false);
+  expect(square.matches('.paused')).toBe(true);
+  expect(square.matches('.playing')).toBe(false);
+  expect(square.getAttribute('aria-busy')).toBe('false');
   expect(play).not.toHaveBeenCalled();
   square.click();
   expect(play).toHaveBeenCalledWith(0);
+  listeners.get('player_state_changed')!(state);
+  fixture.detectChanges();
+  expect(square.matches('.playing')).toBe(true);
+  expect(square.matches('.paused')).toBe(false);
 });
 
 it('replaces the playlist grid while loading, restores it on failure and respects Home', async () => {

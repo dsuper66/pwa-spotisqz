@@ -176,7 +176,8 @@
           <button
             class="track-square"
             [class.history-track]="daily() !== null"
-            [class.playing]="playingIndex() === $index"
+            [class.playing]="playingIndex() === $index && browserPlaying()"
+            [class.paused]="playingIndex() === $index && !browserPlaying()"
             [class.selected]="selectedIndex() === $index"
             [attr.aria-current]="playingIndex() === $index ? 'true' : null"
             [attr.aria-busy]="selectedIndex() === $index"
