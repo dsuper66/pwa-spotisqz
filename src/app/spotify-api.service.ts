@@ -160,8 +160,11 @@ export class SpotifyApiService {
     return tracks;
   }
 
-  async getPlaybackState(): Promise<SpotifyPlaybackState | null> {
-    const response = await this.auth.request('https://api.spotify.com/v1/me/player');
+  async getPlaybackState(signal?: AbortSignal): Promise<SpotifyPlaybackState | null> {
+    const response = await this.auth.request(
+      'https://api.spotify.com/v1/me/player',
+      signal ? { signal } : undefined,
+    );
 
     // Spotify can return an empty response when no playback is available.
     if (response.status === 204) {

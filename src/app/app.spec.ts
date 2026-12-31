@@ -633,7 +633,7 @@ it('preserves bounded diagnostics across reloads without copying token or API de
   expect(new ConnectionLog().lines()).toEqual([]);
 });
 
-it.each(['success', 'second 404', 'home', 'expired', 'inactive', 'restricted'])(
+it.each(['success', 'second 404', 'home', 'expired', 'inactive', 'restricted', 'missing'])(
   'handles a stale device after wake: %s',
   async (outcome) => {
     const fixture = TestBed.createComponent(App);
@@ -667,15 +667,35 @@ it.each(['success', 'second 404', 'home', 'expired', 'inactive', 'restricted'])(
       )
       .mockResolvedValueOnce(
         Response.json({
-          devices: [
-            {
-              id: 'new',
-              is_active: outcome !== 'inactive',
-              is_restricted: outcome === 'restricted',
-            },
-          ],
+          devices:
+            outcome === 'missing'
+              ? []
+              : [
+                  {
+                    id: 'new',
+                    is_active: outcome !== 'inactive',
+                    is_restricted: outcome === 'restricted',
+                  },
+                ],
         }),
       );
+    if (outcome === 'missing') {
+      const reload = vi.spyOn(app, 'reloadApp').mockImplementation(() => {});
+      for (let i = 0; i < 4; i++) request.mockResolvedValueOnce(Response.json({ devices: [] }));
+      await app.playTrack(0);
+      vi.useFakeTimers();
+      try {
+        const pending = ready[1]({ device_id: 'new' });
+        await vi.advanceTimersByTimeAsync(7000);
+        await pending;
+        expect(request).toHaveBeenCalledTimes(6);
+        expect(reload).toHaveBeenCalledOnce();
+        expect(sessionStorage.getItem('spotify-recovery-view')).toContain('spotify:track:a');
+      } finally {
+        vi.useRealTimers();
+      }
+      return;
+    }
     if (outcome === 'inactive') {
       request
         .mockResolvedValueOnce(new Response(null, { status: 204 }))
@@ -866,10 +886,13 @@ it.each(['ready late', 'late block', 'expired', 'removed', 'navigated'])(
 
 it.each([
   'paused',
+  'connecting',
   'brief',
   'playing',
   'lock screen resume',
-  'offline poll',
+  'failed poll',
+  'offline until online',
+  'still playing',
   'history list',
   'history day',
 ])('checks playback before a foreground reload: %s', async (mode) => {
@@ -897,9 +920,9 @@ it.each([
   } else await app.selectPlaylist(playlist);
   await fixture.whenStable();
   app.playingIndex.set(mode === 'history list' ? null : 0);
-  app.browserPlaying.set(mode === 'playing');
-  if (mode === 'offline poll') poll.mockRejectedValueOnce(new Error('offline'));
-  if (mode === 'lock screen resume')
+  app.browserPlaying.set(mode === 'playing' || mode === 'still playing');
+  if (mode === 'failed poll') poll.mockRejectedValueOnce(new Error('offline'));
+  if (mode === 'lock screen resume' || mode === 'still playing')
     poll.mockResolvedValueOnce({
       is_playing: true,
       context: playlist,
@@ -910,14 +933,32 @@ it.each([
   const clock = vi.spyOn(Date, 'now').mockReturnValue(100000);
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
   try {
+    if (mode === 'connecting') {
+      app.browserDeviceId.set(null);
+      app.browserPlayerLoading.set(true);
+    }
     document.dispatchEvent(new Event('visibilitychange'));
+    if (mode === 'connecting') {
+      app.browserPlayerLoading.set(false);
+      app.browserDeviceId.set('browser');
+    }
     clock.mockReturnValue(mode === 'brief' ? 130000 : 131000);
+    const offline =
+      mode === 'offline until online'
+        ? vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+        : undefined;
     visibility.mockReturnValue('visible');
     document.dispatchEvent(new Event('visibilitychange'));
     window.dispatchEvent(new Event('pageshow'));
     await Promise.resolve();
     await Promise.resolve();
-    if (mode !== 'paused' && !mode.startsWith('history')) {
+    if (offline) {
+      offline.mockRestore();
+      expect(reload).not.toHaveBeenCalled();
+      window.dispatchEvent(new Event('online'));
+      await Promise.resolve();
+    }
+    if (['brief', 'lock screen resume', 'still playing'].includes(mode)) {
       expect(reload).not.toHaveBeenCalled();
       return;
     }

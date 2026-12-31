@@ -315,7 +315,13 @@ export class App {
     };
   }
 
-  private pausedAway?: { since: number; view: Recovery };
+  private hiddenSince?: number;
+
+  private noteBackground() {
+    this.backgrounded = true;
+    // pagehide and visibilitychange can both report the same absence.
+    this.hiddenSince ??= Date.now();
+  }
 
   private rememberView(index: number | null, expires = 0): Recovery {
     const entries = this.daily();
@@ -354,22 +360,10 @@ export class App {
     // Do not interrupt a healthy player (including locked-screen playback).
     const wake = (event: Event) => {
       if (
-        this.browserDeviceId() &&
+        (this.browserDeviceId() || this.browserPlayerLoading()) &&
         (event.type === 'pagehide' || document.visibilityState === 'hidden')
       ) {
-        this.backgrounded = true;
-        // Both pagehide and visibilitychange can fire for one interruption.
-        if (
-          !this.browserPlaying() &&
-          !this.startingPlayback() &&
-          !this.restoringDisplay() &&
-          !this.loadingTracks()
-        ) {
-          this.pausedAway ??= {
-            since: Date.now(),
-            view: this.rememberView(this.selectedIndex() ?? this.playingIndex()),
-          };
-        }
+        this.noteBackground();
       }
       const status = this.browserDeviceId()
         ? 'device ready'
@@ -392,13 +386,15 @@ export class App {
         !this.auth.connected()
       )
         return;
+      if (!navigator.onLine) return; // Keep the timestamp for the online event.
       this.log.expectPoll();
-      const away = this.pausedAway;
-      this.pausedAway = undefined;
-      if (this.browserDeviceId()) {
-        const longPause = away && Date.now() - away.since > 30000 && !this.browserPlaying();
-        if (longPause) this.log.record('Checking playback after long pause');
-        void this.refreshPlayback(longPause ? away.view : undefined);
+      const since = this.hiddenSince;
+      this.hiddenSince = undefined;
+      if (since !== undefined && Date.now() - since > 30000) {
+        this.log.record('Checking Spotify after long absence');
+        void this.refreshPlayback(since);
+      } else if (this.browserDeviceId()) {
+        void this.refreshPlayback();
       } else if (
         this.retryTimer !== undefined ||
         (this.readyDeadline && Date.now() >= this.readyDeadline)
@@ -793,21 +789,49 @@ export class App {
     }
   }
 
-  async refreshPlayback(wakeView?: Recovery) {
+  async refreshPlayback(awaySince?: number) {
+    const afterAbsence = awaySince !== undefined;
     if (!this.auth.connected()) return;
     // A request suspended with the page predates the wake. Its response
     // must neither displace the wake check nor release the new poll's lock.
     if (this.refreshingPlayback()) {
-      if (!wakeView) return;
+      if (!afterAbsence) return;
       this.log.record('Wake check superseded pending poll');
     }
     const poll = ++this.pollSequence;
     this.refreshingPlayback.set(true);
     const revision = this.playbackRevision;
     const navigation = this.playlistRevision;
-    const started = Date.now();
+    let receivedState = false;
+    const reloadIfStale = () => {
+      // Never let an old check interrupt a new command, navigation or SDK update.
+      if (
+        poll !== this.pollSequence ||
+        revision !== this.playbackRevision ||
+        navigation !== this.playlistRevision ||
+        this.destroyed ||
+        !this.auth.connected() ||
+        document.visibilityState !== 'visible' ||
+        this.toggling() ||
+        this.startingPlayback()
+      )
+        return;
+      if (!navigator.onLine) {
+        this.hiddenSince ??= awaySince;
+        this.log.record('Offline · waiting to recheck Spotify');
+        return;
+      }
+      const view = this.rememberView(this.selectedIndex() ?? this.playingIndex());
+      view.resume = this.lastBrowserTrack;
+      sessionStorage.setItem(this.recoveryKey, JSON.stringify(view));
+      this.log.record('No confirmed playback after long absence · reloading');
+      this.reloadApp();
+    };
     try {
-      const state = await this.api.getPlaybackState();
+      const state = await this.api.getPlaybackState(
+        afterAbsence ? AbortSignal.timeout(5000) : undefined,
+      );
+      receivedState = true;
       if (poll !== this.pollSequence) return;
       this.log.poll(
         !state
@@ -820,37 +844,13 @@ export class App {
       );
       // A delayed response must never overwrite a newer SDK event or tap.
       if (revision === this.playbackRevision) {
-        // Confirm the phone has not resumed playback from the lock screen.
-        // Never reload on a slow/failed poll, after navigation or after a new command.
-        if (
-          wakeView &&
-          !state?.is_playing &&
-          !this.browserPlaying() &&
-          this.browserDeviceId() &&
-          !this.destroyed &&
-          this.auth.connected() &&
-          navigator.onLine &&
-          document.visibilityState === 'visible' &&
-          navigation === this.playlistRevision &&
-          Date.now() - started < 5000 &&
-          !this.toggling() &&
-          !this.startingPlayback()
-        ) {
-          if (state?.device?.id === this.browserDeviceId()) {
-            this.rememberPosition(state?.item ?? null, state?.context?.uri, state?.progress_ms);
-          }
-          wakeView.resume = this.lastBrowserTrack;
-          this.log.record(
-            wakeView.resume ? 'Saved browser track for Play' : 'No browser track to restore',
-          );
-          sessionStorage.setItem(this.recoveryKey, JSON.stringify(wakeView));
-          this.log.record('Paused in background over 30s · pre-emptive reload');
-          this.reloadApp();
-          return;
-        }
         if (state && state.device?.id === this.browserDeviceId() && state.device?.id) {
           this.rememberPosition(state.item, state.context?.uri, state.progress_ms);
           if (state.is_playing) this.resumeAfterReload = undefined;
+        }
+        if (afterAbsence && !state?.is_playing) {
+          reloadIfStale();
+          return;
         }
         // The account-wide poll can report a different Spotify device.
         if (!state || state.device?.id) {
@@ -866,7 +866,10 @@ export class App {
         );
       }
     } catch {
-      if (wakeView) this.log.record('Wake check failed · skipping reload');
+      if (afterAbsence && !receivedState) {
+        this.log.record('Wake check failed');
+        reloadIfStale();
+      }
       // Keep the last highlight during transient polling failures.
     } finally {
       if (poll === this.pollSequence) this.refreshingPlayback.set(false);
@@ -885,7 +888,7 @@ export class App {
     this.autoplayUntil = 0;
     this.recoveredIndex.set(null);
     this.pendingPlay = undefined;
-    this.pausedAway = undefined;
+    this.hiddenSince = undefined;
     this.restoringDisplay.set(false);
     this.loadingTracks.set(null);
     this.daily.set(null);
@@ -1080,6 +1083,8 @@ export class App {
         this.offerReload.set(false);
         this.log.record('SDK ready');
         this.browserDeviceId.set(device_id);
+        // iOS can hide the page before the SDK finishes connecting.
+        if (document.visibilityState === 'hidden') this.noteBackground();
         this.browserPlayerStatus.set('');
         if (this.autoplayUntil) await this.resumeRecoveredTrack();
         const pending = this.pendingPlay;
@@ -1098,7 +1103,6 @@ export class App {
       player.addListener('player_state_changed', (state) => {
         if (player !== this.browserPlayer || state?.loading) return;
         this.browserPlaying.set(state?.paused === false);
-        if (this.browserPlaying()) this.pausedAway = undefined;
         if (!state) {
           this.playbackRevision++;
           this.current.set(null);
@@ -1249,7 +1253,16 @@ export class App {
         return valid();
       }
     }
-    return false;
+    return 'missing' as const;
+  }
+
+  private reloadForTrack(index: number) {
+    this.backgrounded = false;
+    sessionStorage.setItem(
+      this.recoveryKey,
+      JSON.stringify(this.rememberView(index, Date.now() + 30000)),
+    );
+    this.reloadApp();
   }
 
   private async sendPlay(
@@ -1313,7 +1326,14 @@ export class App {
             this.browserPlayerStatus.set('');
           return;
         }
-        if (!ready) throw new Error('Replacement device unavailable');
+        // Only a completed series of successful device checks proves absence.
+        // A recovered request cannot enter the replacement path again.
+        if (ready === 'missing' && navigator.onLine) {
+          this.log.record('Replacement still missing · reloading once');
+          this.reloadForTrack(index);
+          return;
+        }
+        if (ready !== true) throw new Error('Replacement device unavailable');
         this.browserPlayerStatus.set('');
       }
       this.log.record(
@@ -1356,13 +1376,8 @@ export class App {
             navigator.onLine
           ) {
             undo?.();
-            this.backgrounded = false;
-            sessionStorage.setItem(
-              this.recoveryKey,
-              JSON.stringify(this.rememberView(index, Date.now() + 30000)),
-            );
             this.log.record('Device rejected after wake · reloading once');
-            this.reloadApp();
+            this.reloadForTrack(index);
             return;
           }
         }
