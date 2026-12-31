@@ -5,7 +5,7 @@
       <button
         aria-label="Previous"
         (click)="previousBrowserTrack()"
-        [disabled]="!browserDeviceId()"
+        [disabled]="!browserDeviceId() || !!freshStart()"
       >
         ⏮︎
       </button>
@@ -16,7 +16,11 @@
       >
         {{ browserPlaying() ? '⏸︎' : '▶︎' }}
       </button>
-      <button aria-label="Next" (click)="nextBrowserTrack()" [disabled]="!browserDeviceId()">
+      <button
+        aria-label="Next"
+        (click)="nextBrowserTrack()"
+        [disabled]="!browserDeviceId() || !!freshStart()"
+      >
         ⏭︎
       </button>
       <button
@@ -128,13 +132,32 @@
       </div>
     }
     @if (inTracks()) {
-      <div class="track-summary" aria-live="polite" [title]="trackSummary()">
-        @if (daily() && playingIndex() !== null && canJump()) {
-          <button class="playlist-link" (click)="jumpToPlaying()" title="Open original playlist">
-            ↗ {{ trackSummary() }}
-          </button>
-        } @else {
-          {{ trackSummary() }}
+      <div class="track-row">
+        <div class="track-summary" aria-live="polite" [title]="trackSummary()">
+          @if (moveSource() !== null) {
+            {{ savingMove() ? 'Saving move…' : 'Tap destination' }}
+          } @else {
+            @if (daily() && playingIndex() !== null && canJump()) {
+              <button
+                class="playlist-link"
+                (click)="jumpToPlaying()"
+                title="Open original playlist"
+              >
+                ↗ {{ trackSummary() }}
+              </button>
+            } @else {
+              {{ trackSummary() }}
+            }
+          }
+        </div>
+        @if (editable()) {
+          @if (!hasEditScope()) {
+            <button (click)="auth.login()">Enable editing</button>
+          } @else if (moveSource() !== null) {
+            <button (click)="cancelMove()">Cancel</button>
+          } @else {
+            <button [disabled]="!canMove()" (click)="beginMove()">Move</button>
+          }
         }
       </div>
     } @else {
@@ -178,10 +201,11 @@
             [class.history-track]="daily() !== null"
             [class.playing]="playingIndex() === $index && browserPlaying()"
             [class.paused]="playingIndex() === $index && !browserPlaying()"
+            [class.move-source]="moveSource() === $index"
             [class.selected]="selectedIndex() === $index"
             [attr.aria-current]="playingIndex() === $index ? 'true' : null"
-            [attr.aria-busy]="selectedIndex() === $index"
-            [disabled]="startingPlayback() || !browserDeviceId()"
+            [attr.aria-busy]="selectedIndex() === $index && !freshStart()"
+            [disabled]="savingMove() || startingPlayback() || toggling() || !browserDeviceId()"
             (click)="tapTrack($index)"
           >
             @if (daily(); as entries) {
@@ -206,4 +230,25 @@
     <button (click)="diagnostics.close()">Close</button>
   </div>
   <p role="status">{{ copyStatus() }}</p>
+</dialog>
+
+<dialog
+  #insertDialog
+  class="insert-dialog"
+  aria-labelledby="insert-title"
+  (cancel)="$event.preventDefault(); cancelMove()"
+>
+  <strong id="insert-title" aria-live="polite">{{
+    savingMove() ? 'Saving Move' : 'Insert Relative To:'
+  }}</strong>
+  @if (!savingMove()) {
+    @if (destination() !== null) {
+      <p>{{ trackLabel(tracks()[destination()!]) }}</p>
+    }
+    <div>
+      <button (click)="insertTrack(false)">Before</button>
+      <button (click)="insertTrack(true)">After</button>
+      <button (click)="cancelMove()">Cancel</button>
+    </div>
+  }
 </dialog>

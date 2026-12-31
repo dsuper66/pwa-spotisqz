@@ -4,6 +4,10 @@ import { SpotifyAuthService } from './spotify-auth.service';
 // The playlist properties our interface currently needs.
 // Spotify returns more properties, but we don't need to declare them all.
 export interface SpotifyPlaylist {
+  owner?: { id: string };
+  collaborative?: boolean;
+  public?: boolean | null;
+  snapshot_id?: string;
   id: string;
   name: string;
   uri: string;
@@ -48,6 +52,8 @@ interface PlaylistItemsPage {
 
 // One square in our track grid.
 export interface SpotifyTrack {
+  // Absolute Spotify index, including unavailable items on earlier pages.
+  position?: number;
   artist?: string;
   name: string;
   uri: string | null;
@@ -68,11 +74,12 @@ export class SpotifyApiService {
   // Obtain the authentication service so we can use its access token.
   private auth = inject(SpotifyAuthService);
 
-  async getProfile(): Promise<{ account: string; username: string }> {
+  async getProfile(): Promise<{ account: string; username: string; userId?: string }> {
     const response = await this.auth.request('https://api.spotify.com/v1/me');
     if (!response.ok) throw new Error('Spotify account unavailable');
     const user = await response.json();
     return {
+      userId: user.id,
       account: user.account_id || user.id,
       username: user.display_name?.trim() || user.id || user.account_id,
     };
@@ -120,14 +127,13 @@ export class SpotifyApiService {
   async getPlaylistTracks(playlistId: string): Promise<SpotifyTrack[]> {
     const tracks: SpotifyTrack[] = [];
 
-    //let url: string | null =
-    //`https://api.spotify.com/v1/playlists/${encodeURIComponent(playlistId)}/items?limit=50`;
+    let position = 0;
     let url: string | null =
       `https://api.spotify.com/v1/playlists/${encodeURIComponent(playlistId)}/items?limit=50&market=from_token`;
 
     // Keep fetching until Spotify returns no next-page URL.
     while (url) {
-      const response = await this.auth.request(url);
+      const response = await this.auth.request(url, { cache: 'no-store' });
 
       if (!response.ok) {
         throw new Error(`Track request failed (${response.status})`);
@@ -136,6 +142,7 @@ export class SpotifyApiService {
       const page: PlaylistItemsPage = await response.json();
 
       for (const entry of page.items) {
+        const index = position++;
         const item = entry?.item ?? entry?.track;
 
         // Omit missing entries and tracks explicitly marked unplayable.
@@ -145,6 +152,7 @@ export class SpotifyApiService {
         }
 
         tracks.push({
+          position: index,
           name: item.name,
           artist: item.artists
             ?.map((artist) => artist.name)
@@ -158,6 +166,37 @@ export class SpotifyApiService {
     }
 
     return tracks;
+  }
+
+  async playlistSnapshot(id: string): Promise<string> {
+    const response = await this.auth.request(
+      `https://api.spotify.com/v1/playlists/${encodeURIComponent(id)}?fields=snapshot_id`,
+      { cache: 'no-store' },
+    );
+    if (!response.ok) throw new Error(`Cannot check playlist (${response.status}).`);
+    const { snapshot_id } = await response.json();
+    if (!snapshot_id) throw new Error('Missing playlist version.');
+    return snapshot_id;
+  }
+
+  async moveTrack(id: string, from: number, before: number, snapshot: string): Promise<string> {
+    const response = await this.auth.request(
+      `https://api.spotify.com/v1/playlists/${encodeURIComponent(id)}/items`,
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          range_start: from,
+          range_length: 1,
+          insert_before: before,
+          snapshot_id: snapshot,
+        }),
+      },
+    );
+    if (!response.ok) throw new Error(`Spotify rejected the move (${response.status}).`);
+    const { snapshot_id } = await response.json();
+    if (!snapshot_id) throw new Error('Spotify did not confirm the move.');
+    return snapshot_id;
   }
 
   async getPlaybackState(signal?: AbortSignal): Promise<SpotifyPlaybackState | null> {

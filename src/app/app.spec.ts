@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { vi } from 'vitest';
+import { describe, vi } from 'vitest';
 import { App } from './app';
 import { SpotifyAuthService } from './spotify-auth.service';
 
@@ -1109,3 +1109,286 @@ it.each(['playlist', 'history'])(
     expect(toggle).toHaveBeenCalledOnce();
   },
 );
+
+describe('single playlist move', () => {
+  async function setup() {
+    const fixture = TestBed.createComponent(App);
+    await fixture.whenStable();
+    const app = fixture.componentInstance;
+    const root: HTMLElement = fixture.nativeElement;
+    const pause = vi.fn().mockResolvedValue(undefined);
+    const toggle = vi.fn();
+    vi.stubGlobal('Spotify', {
+      Player: class {
+        ready!: Function;
+        addListener(name: string, fn: Function) {
+          if (name === 'ready') this.ready = fn;
+        }
+        connect() {
+          this.ready({ device_id: 'browser' });
+          return Promise.resolve(true);
+        }
+        activateElement = vi.fn();
+        togglePlay = toggle;
+        getCurrentState = async () => ({ paused: false });
+        pause = pause;
+        disconnect() {}
+      },
+    });
+    app.auth.connected.set(true);
+    app.auth.scopes.set(['playlist-modify-private']);
+    await app.enableBrowserPlayer();
+    const playlist = {
+      id: 'one',
+      uri: 'spotify:playlist:one',
+      name: 'List',
+      public: false,
+      collaborative: true,
+      snapshot_id: 'v1',
+    };
+    app.selectedPlaylist.set(playlist);
+    const original = ['A', 'B', 'A', 'C'].map((name, i) => ({
+      name,
+      uri: 'spotify:track:' + name,
+      position: [0, 2, 3, 4][i],
+    }));
+    app.tracks.set(original);
+    app.browserPlaying.set(true);
+    app.playingIndex.set(2);
+    const versions = vi
+      .spyOn(app.api, 'playlistSnapshot')
+      .mockResolvedValueOnce('v1')
+      .mockResolvedValue('v2');
+    const move = vi.spyOn(app.api, 'moveTrack').mockResolvedValue('v2');
+    const reload = vi.spyOn(app.api, 'getPlaylistTracks').mockResolvedValue(original);
+    const request = vi
+      .spyOn(app.auth, 'request')
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    fixture.detectChanges();
+    const dialog = root.querySelector<HTMLDialogElement>('.insert-dialog')!;
+    // jsdom does not implement native modal methods.
+    dialog.showModal = () => {
+      dialog.open = true;
+    };
+    dialog.close = () => {
+      dialog.open = false;
+    };
+    const tap = (i: number) => root.querySelectorAll<HTMLButtonElement>('.track-square')[i].click();
+    return {
+      app,
+      fixture,
+      root,
+      pause,
+      toggle,
+      move,
+      reload,
+      request,
+      versions,
+      dialog,
+      tap,
+      original,
+      playlist,
+    };
+  }
+
+  it('freezes the selected occurrence while choosing, then pauses, writes, verifies and starts the new queue', async () => {
+    const {
+      app,
+      fixture,
+      root,
+      pause,
+      toggle,
+      move,
+      reload,
+      request,
+      versions,
+      dialog,
+      tap,
+      original,
+    } = await setup();
+    const actual = [
+      original[0],
+      { ...original[2], position: 2 },
+      { ...original[1], position: 3 },
+      original[3],
+    ];
+    reload.mockResolvedValue(actual);
+    root.querySelector<HTMLButtonElement>('.track-row button')!.click();
+    fixture.detectChanges();
+    expect(root.querySelector('.track-summary')!.textContent).toContain('Tap destination');
+    app.applyPlayback('spotify:playlist:one', 'spotify:track:C');
+    tap(1);
+    fixture.detectChanges();
+    expect(dialog.open).toBe(true);
+    expect(pause).not.toHaveBeenCalled();
+    dialog.querySelector('button')!.click();
+    await app.insertTrack(true);
+    await fixture.whenStable();
+    expect(move).toHaveBeenCalledExactlyOnceWith('one', 3, 2, 'v1');
+    expect(pause).toHaveBeenCalledBefore(move);
+    expect(move).toHaveBeenCalledBefore(reload);
+    expect(versions).toHaveBeenCalledOnce();
+    expect(app.playlistStatus()).toBe('');
+    expect(dialog.open).toBe(false);
+    expect(app.tracks()).toBe(actual);
+    expect(app.browserPlaying()).toBe(false);
+    app.applyPlayback('spotify:playlist:one', 'spotify:track:A');
+    expect(app.selectedIndex()).toBe(1);
+    expect(request).not.toHaveBeenCalled();
+    await app.togglePlayback();
+    expect(toggle).not.toHaveBeenCalled();
+    expect(request.mock.calls[0][0]).toContain('/play?device_id=browser');
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({
+      context_uri: 'spotify:playlist:one',
+      offset: { position: 2 },
+      position_ms: 0,
+    });
+    app.applyPlayback('spotify:playlist:one', 'spotify:track:A');
+    app.applyPlayback('spotify:playlist:one', 'spotify:track:A');
+    expect(app.playingIndex()).toBe(1);
+    app.applyPlayback('spotify:playlist:one', 'spotify:track:B');
+    expect(app.playingIndex()).toBe(2);
+  });
+
+  it('moves forward after the last track and keeps the fresh start through Home and a failed Play', async () => {
+    const { app, move, reload, original, request, toggle } = await setup();
+    const actual = [
+      original[0],
+      original[1],
+      { ...original[3], position: 3 },
+      { ...original[2], position: 4 },
+    ];
+    reload.mockResolvedValue(actual);
+    app.beginMove();
+    app.tapTrack(3);
+    await app.insertTrack(true);
+    expect(move).toHaveBeenCalledExactlyOnceWith('one', 3, 5, 'v1');
+    expect(app.selectedIndex()).toBe(3);
+    vi.spyOn(app.api, 'getPlaylists').mockResolvedValue([]);
+    app.showPlaylists();
+    request.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    await app.togglePlayback();
+    await app.togglePlayback();
+    expect(toggle).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(2);
+    for (const [, init] of request.mock.calls)
+      expect(JSON.parse(String(init?.body))).toEqual({
+        context_uri: 'spotify:playlist:one',
+        offset: { position: 4 },
+        position_ms: 0,
+      });
+  });
+
+  it('accepts the saved order when the first read still shows the old order', async () => {
+    const { app, move, reload, original, playlist } = await setup();
+    const actual = [
+      original[0],
+      original[1],
+      { ...original[3], position: 3 },
+      { ...original[2], position: 4 },
+    ];
+    reload.mockResolvedValueOnce(original).mockResolvedValueOnce(actual);
+    app.beginMove();
+    app.tapTrack(3);
+    await app.insertTrack(true);
+    expect(move).toHaveBeenCalledOnce();
+    expect(reload).toHaveBeenCalledTimes(2);
+    expect(app.playlistStatus()).toBe('');
+    expect(app.tracks()).toBe(actual);
+    expect(app.selectedIndex()).toBe(3);
+    expect(playlist.snapshot_id).toBe('v2');
+  });
+
+  it('reconciles a lost save response without sending another move', async () => {
+    const { app, move, reload, original } = await setup();
+    const actual = [
+      { ...original[2], position: 0 },
+      { ...original[0], position: 1 },
+      { ...original[1], position: 3 },
+      original[3],
+    ];
+    move.mockRejectedValue(new Error('Lost response'));
+    reload.mockResolvedValue(actual);
+    app.beginMove();
+    app.tapTrack(0);
+    await app.insertTrack(false);
+    expect(move).toHaveBeenCalledTimes(1);
+    expect(app.tracks()).toBe(actual);
+    expect(app.selectedIndex()).toBe(0);
+    expect(app.playlistStatus()).toContain('Lost response');
+  });
+
+  it('cancels from the dialog or by tapping the source without changing playback', async () => {
+    const { app, fixture, dialog, tap, pause, move, request } = await setup();
+    app.beginMove();
+    tap(2);
+    expect(app.moveSource()).toBeNull();
+    app.beginMove();
+    tap(0);
+    fixture.detectChanges();
+    dialog.querySelectorAll('button')[2].click();
+    expect(app.moveSource()).toBeNull();
+    expect(dialog.open).toBe(false);
+    expect(app.browserPlaying()).toBe(true);
+    expect(pause).not.toHaveBeenCalled();
+    expect(move).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('checks ownership against the Spotify user ID and offers consent for old sessions', async () => {
+    const { app, fixture, playlist, root } = await setup();
+    const { IDBFactory, IDBKeyRange } = await import('fake-indexeddb');
+    vi.stubGlobal('indexedDB', new IDBFactory());
+    vi.stubGlobal('IDBKeyRange', IDBKeyRange);
+    vi.spyOn(app.api, 'getProfile').mockResolvedValue({
+      account: 'stable-id',
+      userId: 'owner',
+      username: 'Test',
+    });
+    await app.openHistory();
+    app.selectedPlaylist.set({ ...playlist, collaborative: false, owner: { id: 'owner' } });
+    app.auth.scopes.set([]);
+    fixture.detectChanges();
+    expect(app.canMove()).toBe(false);
+    expect(root.querySelector('.track-row button')?.textContent).toContain('Enable editing');
+    app.auth.scopes.set(['playlist-modify-private']);
+    expect(app.canMove()).toBe(true);
+    app.showHistory();
+    expect(app.canMove()).toBe(false);
+  });
+
+  it('requires edit rights and the matching scope', async () => {
+    const { app, playlist } = await setup();
+    expect(app.canMove()).toBe(true);
+    app.selectedPlaylist.set({ ...playlist, collaborative: false, owner: { id: 'other' } });
+    expect(app.canMove()).toBe(false);
+    app.selectedPlaylist.set({ ...playlist, public: true });
+    expect(app.canMove()).toBe(false);
+    app.auth.scopes.set(['playlist-modify-public']);
+    expect(app.canMove()).toBe(true);
+  });
+
+  it.each(['pause', 'write', 'verify', 'refresh', 'changed'])(
+    'handles a %s failure without repeating the write',
+    async (mode) => {
+      const { app, move, reload, pause, versions, original } = await setup();
+      if (mode === 'pause') pause.mockRejectedValue(new Error('pause'));
+      if (mode === 'write') move.mockRejectedValue(new Error('write'));
+      if (mode === 'refresh') reload.mockRejectedValue(new Error('offline'));
+      if (mode === 'changed') {
+        versions.mockReset().mockResolvedValue('other');
+        reload.mockResolvedValue(original.slice(1));
+      }
+      app.beginMove();
+      app.tapTrack(3);
+      await app.insertTrack(true);
+      expect(app.playlistStatus()).toBeTruthy();
+      expect(app.savingMove()).toBe(false);
+      expect(move).toHaveBeenCalledTimes(['pause', 'changed'].includes(mode) ? 0 : 1);
+      expect(app.tracks()).toEqual(
+        mode === 'refresh' ? [] : mode === 'changed' ? original.slice(1) : original,
+      );
+      if (mode === 'verify') expect(reload).toHaveBeenCalledTimes(2);
+    },
+  );
+});

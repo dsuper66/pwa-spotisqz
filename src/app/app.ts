@@ -10,6 +10,7 @@ import {
   viewChild,
 } from '@angular/core';
 
+import { planMove, sameOrder } from './playlist-move';
 import { DatePipe } from '@angular/common';
 import { SpotifyAuthService } from './spotify-auth.service';
 
@@ -30,7 +31,10 @@ interface ResumePoint {
   position: number;
 }
 
+type FreshStart = { context: string; uri: string; position: number } | 'choose';
+
 interface Recovery {
+  freshStart?: FreshStart | null;
   resume?: ResumePoint;
   playlist?: string;
   day?: string;
@@ -83,8 +87,9 @@ export class App {
   async openHistory() {
     this.historyError.set('');
     try {
-      const { account, username } = await this.api.getProfile();
+      const { account, username, userId } = await this.api.getProfile();
       if (this.destroyed || !this.auth.connected()) return;
+      this.userId.set(userId);
       this.username.set(username);
       const history = await ListeningHistory.open(account);
       if (this.destroyed || !this.auth.connected()) history.close();
@@ -228,7 +233,7 @@ export class App {
     if (!name) return '';
     const tracks = this.tracks();
     // Show the tapped track immediately, then follow confirmed playback.
-    const index = this.selectedIndex() ?? this.playingIndex();
+    const index = this.moveIndex();
     if (index === null || !tracks[index]) {
       return name + ' · ' + tracks.length + (tracks.length === 1 ? ' track' : ' tracks');
     }
@@ -326,6 +331,7 @@ export class App {
   private rememberView(index: number | null, expires = 0): Recovery {
     const entries = this.daily();
     return {
+      freshStart: this.freshStart(),
       historyView: this.historyView(),
       playlist: this.selectedPlaylist()?.id,
       day: entries?.[0]?.day,
@@ -505,6 +511,7 @@ export class App {
       void this.enableBrowserPlayer();
 
       const recovery = this.readRecovery();
+      if (recovery) this.freshStart.set(recovery.freshStart ?? null);
       if (recovery && !recovery.expires) {
         this.resumeAfterReload = recovery.resume;
         this.lastBrowserTrack = recovery.resume;
@@ -619,6 +626,12 @@ export class App {
 
       // Updating the signal causes Angular to redraw the grid.
       this.tracks.set(tracks);
+      const fresh = this.freshStart();
+      if (fresh && fresh !== 'choose' && fresh.context === playlist.uri) {
+        const index = tracks.findIndex((t) => t.position === fresh.position && t.uri === fresh.uri);
+        if (index >= 0) this.selectedIndex.set(index);
+        else this.freshStart.set('choose');
+      }
 
       // Associate the loaded grid with its playlist.
       this.selectedPlaylist.set(playlist);
@@ -635,7 +648,170 @@ export class App {
     }
   }
 
+  private userId = signal<string | undefined>(undefined);
+  editable = computed(() => {
+    const list = this.selectedPlaylist();
+    return (
+      !!list &&
+      !this.daily() &&
+      (list.collaborative === true || (!!this.userId() && this.userId() === list.owner?.id))
+    );
+  });
+  hasEditScope = computed(() => {
+    const visibility = this.selectedPlaylist()?.public;
+    const scopes = this.auth.scopes();
+    return (
+      (visibility === false || scopes.includes('playlist-modify-public')) &&
+      (visibility === true || scopes.includes('playlist-modify-private'))
+    );
+  });
+  moveSource = signal<number | null>(null);
+  destination = signal<number | null>(null);
+  savingMove = signal(false);
+  insertDialog = viewChild<ElementRef<HTMLDialogElement>>('insertDialog');
+  moveIndex = computed(() => this.moveSource() ?? this.selectedIndex() ?? this.playingIndex());
+  canMove = computed(
+    () =>
+      this.editable() &&
+      this.hasEditScope() &&
+      this.moveIndex() !== null &&
+      this.tracks().length > 1 &&
+      !!this.browserDeviceId() &&
+      !this.startingPlayback() &&
+      !this.toggling() &&
+      !this.savingMove(),
+  );
+
+  // A paused SDK queue still refers to the old order, even after navigating Home.
+  freshStart = signal<FreshStart | null>(null);
+
+  beginMove() {
+    if (!this.canMove()) return;
+    this.playlistStatus.set('');
+    this.moveSource.set(this.moveIndex());
+  }
+
+  cancelMove() {
+    if (this.savingMove()) return;
+    this.moveSource.set(null);
+    this.destination.set(null);
+    const dialog = this.insertDialog()?.nativeElement;
+    if (dialog?.open) dialog.close();
+  }
+
+  private useSavedOrder(list: SpotifyPlaylist, tracks: SpotifyTrack[], position?: number) {
+    const index =
+      position === undefined ? -1 : tracks.findIndex((track) => track.position === position);
+    const track = tracks[index];
+    this.tracks.set(tracks);
+    this.browserPlaying.set(false);
+    this.playingIndex.set(null);
+    this.selectedIndex.set(index < 0 ? null : index);
+    this.freshStart.set(
+      track?.uri && position !== undefined
+        ? { context: list.uri, uri: track.uri, position }
+        : 'choose',
+    );
+  }
+
+  // A suspended phone can leave an SDK promise pending. Never submit a
+  // reorder unless the pause completed or the player was already idle.
+  private async pauseForMove(player: Spotify.Player) {
+    let timer: number | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = window.setTimeout(() => reject(new Error('Pause timed out. Move cancelled.')), 8000);
+    });
+    try {
+      const state = await Promise.race([player.getCurrentState(), timeout]);
+      if (this.browserPlaying() || state?.paused === false)
+        await Promise.race([player.pause(), timeout]);
+      if (player !== this.browserPlayer) throw new Error('Player disconnected before move.');
+    } finally {
+      window.clearTimeout(timer);
+    }
+  }
+
+  async insertTrack(after: boolean) {
+    const list = this.selectedPlaylist();
+    const source = this.moveSource();
+    const target = this.destination();
+    const player = this.browserPlayer;
+    if (!this.canMove() || !list || !player || source === null || target === null) return;
+    const original = this.tracks();
+    const plan = planMove(original, source, target, after);
+    if (!plan) return this.cancelMove();
+
+    this.savingMove.set(true);
+    this.playbackRevision++;
+    this.autoplayAttempt = undefined;
+    this.autoplayUntil = 0;
+    this.recoveredIndex.set(null);
+    let paused = false;
+    let saved: string | undefined;
+    try {
+      await this.pauseForMove(player);
+      paused = true;
+      this.browserPlaying.set(false);
+      this.resumeAfterReload = this.lastBrowserTrack = undefined;
+
+      // Bind the edit to a snapshot. If Home's version is stale, check the
+      // grid still refers to the same occurrences before submitting positions.
+      const snapshot = await this.api.playlistSnapshot(list.id);
+      if (
+        snapshot !== list.snapshot_id &&
+        !sameOrder(await this.api.getPlaylistTracks(list.id), original)
+      )
+        throw new Error('Playlist changed. Select the track again.');
+      saved = await this.api.moveTrack(list.id, plan.from, plan.before, snapshot);
+      const actual = await this.api.getPlaylistTracks(list.id);
+      // Verify the occurrences themselves. A separate metadata read can
+      // return a different snapshot even when the grid is already correct.
+      if (!sameOrder(actual, plan.expected))
+        throw new Error('Could not verify the saved order.');
+      list.snapshot_id = saved;
+      this.useSavedOrder(list, actual, plan.position);
+      this.playlistStatus.set('');
+    } catch (error) {
+      let message = String(error);
+      if (paused) {
+        // A lost response does not mean Spotify rejected the write. Never replay it.
+        try {
+          if (saved) await new Promise((resolve) => window.setTimeout(resolve, 500));
+          const actual = await this.api.getPlaylistTracks(list.id);
+          if (saved && sameOrder(actual, plan.expected)) {
+            list.snapshot_id = saved;
+            this.useSavedOrder(list, actual, plan.position);
+            this.playlistStatus.set('');
+            return;
+          }
+          const position = sameOrder(actual, plan.expected)
+            ? plan.position
+            : sameOrder(actual, original)
+              ? plan.from
+              : undefined;
+          this.useSavedOrder(list, actual, position);
+          message += ' Refreshed from Spotify.';
+        } catch {
+          this.useSavedOrder(list, []);
+          message += ' Unable to refresh. Reopen the playlist.';
+        }
+      }
+      this.playlistStatus.set(message);
+    } finally {
+      this.savingMove.set(false);
+      this.cancelMove();
+    }
+  }
+
   tapTrack(index: number) {
+    if (this.savingMove()) return;
+    const source = this.moveSource();
+    if (source !== null) {
+      if (index === source) return this.cancelMove();
+      this.destination.set(index);
+      this.insertDialog()?.nativeElement.showModal();
+      return;
+    }
     if (this.browserPlaying() && this.playingIndex() === index) {
       return this.togglePlayback();
     }
@@ -647,7 +823,7 @@ export class App {
   async playTrack(index: number, retryUntil?: number, recovered = false): Promise<void> {
     const track = this.tracks()[index];
 
-    if (!track || this.startingPlayback()) return;
+    if (!track || this.startingPlayback() || this.savingMove()) return;
 
     if (!recovered) {
       this.autoplayAttempt = undefined;
@@ -684,6 +860,7 @@ export class App {
   // Both SDK events and fallback polls confirm requests through the same path.
   applyPlayback(context?: string | null, uri?: string, original?: string) {
     this.playbackRevision++;
+    if (this.savingMove() || this.freshStart()) return;
     if (!uri || context !== this.selectedPlaylist()?.uri) {
       this.playingIndex.set(null);
       return;
@@ -696,6 +873,8 @@ export class App {
       return;
     }
     // An older track can still be playing while Spotify processes the tap.
+    const current = this.playingIndex();
+    if (current !== null && this.tracks()[current] && matches(this.tracks()[current])) return;
     const index = this.tracks().findIndex(matches);
     this.playingIndex.set(index < 0 ? null : index);
   }
@@ -809,6 +988,7 @@ export class App {
         poll !== this.pollSequence ||
         revision !== this.playbackRevision ||
         navigation !== this.playlistRevision ||
+        this.savingMove() ||
         this.destroyed ||
         !this.auth.connected() ||
         document.visibilityState !== 'visible' ||
@@ -884,6 +1064,7 @@ export class App {
   }
 
   private clearSelection() {
+    this.cancelMove();
     this.autoplayAttempt = undefined;
     this.autoplayUntil = 0;
     this.recoveredIndex.set(null);
@@ -939,6 +1120,8 @@ export class App {
 
   logout() {
     if (!window.confirm('Log out of SpotiSqz? This will disconnect the browser player.')) return;
+    this.userId.set(undefined);
+    this.freshStart.set(null);
     this.username.set('');
     this.lastBrowserTrack = this.resumeAfterReload = undefined;
     this.auth.logout();
@@ -1271,6 +1454,7 @@ export class App {
     context: string | undefined,
     uris: string[] | undefined,
     position_ms: number,
+    position?: number,
   ) {
     const response = await this.auth.request(
       `https://api.spotify.com/v1/me/player/play?device_id=${encodeURIComponent(deviceId)}`,
@@ -1279,7 +1463,11 @@ export class App {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
           context
-            ? { context_uri: context, offset: { uri }, position_ms }
+            ? {
+                context_uri: context,
+                offset: position === undefined ? { uri } : { position },
+                position_ms,
+              }
             : { uris: uris ?? [uri], position_ms },
         ),
       },
@@ -1346,8 +1534,12 @@ export class App {
         playlist?.uri,
         entries?.slice(index).map((entry) => entry.uri),
         0,
+        track.position,
       );
-      if (response.ok && player === this.browserPlayer) this.backgrounded = false;
+      if (response.ok && player === this.browserPlayer) {
+        this.backgrounded = false;
+        this.freshStart.set(null);
+      }
       if (!response.ok) {
         if (recovered) {
           undo?.();
@@ -1409,12 +1601,18 @@ export class App {
 
   // Ask the SDK to toggle its actual state, even if the icon is one event behind.
   async togglePlayback() {
+    if (this.savingMove()) return;
+    const fresh = this.freshStart();
+    if (fresh === 'choose') {
+      this.playlistStatus.set('Select a track to start playback.');
+      return;
+    }
     if (this.autoplayAttempt?.blocked) {
       await this.playTrack(this.autoplayAttempt.index);
       return;
     }
     const player = this.browserPlayer;
-    if (!player || this.toggling()) return;
+    if (!player || this.toggling() || this.startingPlayback()) return;
     this.log.record('Toggle requested');
     this.toggling.set(true);
     this.playbackRevision++;
@@ -1425,6 +1623,23 @@ export class App {
       // tap restores the previous queue; tapping a tile still starts at zero.
       const resume = this.resumeAfterReload;
       const device = this.browserDeviceId();
+      if (fresh) {
+        if (!device) return;
+        const response = await this.sendPlay(
+          device,
+          fresh.uri,
+          fresh.context,
+          undefined,
+          0,
+          fresh.position,
+        );
+        if (!response.ok) throw new Error(`Could not start updated playlist (${response.status}).`);
+        if (player !== this.browserPlayer) return;
+        this.freshStart.set(null);
+        this.resumeAfterReload = undefined;
+        this.browserPlayerStatus.set('');
+        return;
+      }
       if (resume && device && !this.browserPlaying()) {
         this.log.record('Play restoring paused track on fresh device');
         if (!resume.context) await this.historyReady;

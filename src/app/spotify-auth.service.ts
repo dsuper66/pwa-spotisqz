@@ -13,6 +13,7 @@ export class SpotifyAuthService {
 
   readonly connected = signal(!!sessionStorage.getItem('spotify-access-token'));
   readonly status = signal('');
+  readonly scopes = signal(sessionStorage.getItem('spotify-scopes')?.split(' ') ?? []);
   private refreshing?: Promise<string>;
 
   // A new login goes through a full-page redirect and creates a new service.
@@ -21,9 +22,11 @@ export class SpotifyAuthService {
   logout() {
     this.log.record('Logout');
     this.loggedOut = true;
+    this.scopes.set([]);
     this.connected.set(false);
     this.status.set('');
     for (const key of [
+      'scopes',
       'access-token',
       'expiry',
       'refresh',
@@ -36,10 +39,19 @@ export class SpotifyAuthService {
     }
   }
 
-  private saveTokens(tokens: { access_token: string; refresh_token?: string; expires_in: number }) {
+  private saveTokens(tokens: {
+    scope?: string;
+    access_token: string;
+    refresh_token?: string;
+    expires_in: number;
+  }) {
     // A renewal already in flight must not restore a signed-out session.
     if (this.loggedOut) throw new Error('Signed out');
     if (!tokens.access_token) throw new Error('No access token returned.');
+    if (tokens.scope !== undefined) {
+      sessionStorage.setItem('spotify-scopes', tokens.scope);
+      this.scopes.set(tokens.scope.split(' '));
+    }
     sessionStorage.setItem('spotify-access-token', tokens.access_token);
     sessionStorage.setItem('spotify-expiry', String(Date.now() + tokens.expires_in * 1000));
     // Spotify may omit the refresh token when the previous one remains valid.
@@ -182,6 +194,8 @@ export class SpotifyAuthService {
         code_challenge: challenge,
         state,
         scope: [
+          'playlist-modify-private',
+          'playlist-modify-public',
           'playlist-read-private',
           'playlist-read-collaborative',
           'user-read-playback-state',
@@ -232,7 +246,7 @@ export class SpotifyAuthService {
         }),
       );
       sessionStorage.removeItem('spotify-refresh');
-      this.saveTokens(tokens);
+      this.saveTokens({ ...tokens, scope: tokens.scope ?? '' });
     } catch (error) {
       this.status.set(`Connection failed: ${String(error)}`);
     } finally {
