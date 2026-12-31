@@ -198,7 +198,8 @@
 <dialog #diagnostics aria-label="Connection log" class="diagnostics">
   <strong>Connection log</strong>
   <p>Latest 120 events on this device. Newest first.</p>
-  <textarea #events readonly aria-label="Connection events" [value]="log.display()"></textarea>
+  <!-- Keep small log text outside a form field to avoid iPhone focus zoom. -->
+  <pre #events tabindex="0" role="region" aria-label="Connection events">{{ log.display() }}</pre>
   <div>
     <button (click)="copyLog(events)">Copy</button>
     <button (click)="log.clear(); copyStatus.set('Cleared')">Clear</button>

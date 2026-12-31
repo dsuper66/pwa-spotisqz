@@ -53,13 +53,13 @@ export class App {
   log = inject(ConnectionLog);
   copyStatus = signal('');
 
-  async copyLog(field: HTMLTextAreaElement) {
+  async copyLog(field: HTMLPreElement) {
     try {
       await navigator.clipboard.writeText(this.log.display());
       this.copyStatus.set('Copied');
     } catch {
       field.focus();
-      field.select();
+      window.getSelection()?.selectAllChildren(field);
       this.copyStatus.set('Select Copy from the text menu.');
     }
   }
