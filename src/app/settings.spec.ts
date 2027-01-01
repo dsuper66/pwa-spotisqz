@@ -226,3 +226,19 @@ it('does not delete another history when the account cannot be identified', asyn
   expect(await other.read(play.day)).toHaveLength(1);
   other.close();
 });
+
+it.each([false, true])(
+  'closes Privacy back to the original screen (connected: %s)',
+  async (connected) => {
+    const { root, open, panel, disconnect } = await setup(connected);
+    if (connected) open();
+    const origin = connected ? panel : root.querySelector('header')!;
+    origin.querySelector<HTMLAnchorElement>('a[href="/privacy.html"]')!.click();
+    const policy = root.querySelector<HTMLDialogElement>('dialog.policy')!;
+    expect(policy.open).toBe(true);
+    policy.querySelector('button')!.click();
+    expect(policy.open).toBe(false);
+    expect(panel.open).toBe(connected);
+    expect(disconnect).not.toHaveBeenCalled();
+  },
+);

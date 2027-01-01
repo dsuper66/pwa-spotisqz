@@ -27,9 +27,19 @@
       a {
         color: #174e77;
       }
+      nav {
+        position: sticky;
+        top: 0;
+        background: white;
+        line-height: 44px;
+      }
+      #embedded:target nav {
+        display: none;
+      }
     </style>
   </head>
-  <body>
+  <body id="embedded">
+    <nav><a href="/">Back to SpotiSqz</a></nav>
     <main>
       <h1>SpotiSqz privacy policy</h1>
       <p>Updated 1 January 2027</p>
@@ -93,7 +103,12 @@
         accounts.spotify.com and api.spotify.com. It loads Spotify’s Web Playback SDK from
         sdk.scdn.co. Spotify handles streaming and may use additional services. External content
         links open open.spotify.com. See
-        <a href="https://www.spotify.com/legal/privacy-policy/">Spotify’s privacy policy</a>.
+        <a
+          target="_blank"
+          rel="noopener noreferrer"
+          href="https://www.spotify.com/legal/privacy-policy/"
+          >Spotify’s privacy policy</a
+        >.
       </p>
       <p>
         Playing a history collection sends the requested track identifiers in order to Spotify.
@@ -116,9 +131,10 @@
       </p>
       <p>
         Deleting local data does not revoke Spotify authorization. To revoke it, sign in to
-        <a href="https://www.spotify.com/account/apps/">Spotify’s Apps page</a>, find SpotiSqz and
-        select <strong>Remove Access</strong>. Removing access at Spotify does not clear this
-        browser’s history. Delete local data first.
+        <a target="_blank" rel="noopener noreferrer" href="https://www.spotify.com/account/apps/"
+          >Spotify’s Apps page</a
+        >, find SpotiSqz and select <strong>Remove Access</strong>. Removing access at Spotify does
+        not clear this browser’s history. Delete local data first.
       </p>
 
       <h2>Contact</h2>

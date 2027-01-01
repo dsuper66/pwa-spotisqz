@@ -28,7 +28,7 @@ import { version } from '../../package.json';
         <button class="back" (click)="close()">Back</button>
         <h2 id="settings-heading">Settings</h2>
         <button (click)="showLog.emit()">Log</button>
-        <a href="/privacy.html" target="_blank" rel="noopener noreferrer">Privacy policy</a>
+        <a href="/privacy.html" (click)="openPrivacy($event)">Privacy policy</a>
         @if (connected()) {
           <button class="logout" (click)="signOut.emit()">Log out</button>
           <p>Log out keeps listening history on this device.</p>
@@ -47,6 +47,10 @@ import { version } from '../../package.json';
         <p>SpotiSqz · Version {{ version }}</p>
       }
     </dialog>
+    <dialog #privacy class="policy" aria-label="Privacy policy">
+      <button (click)="privacy.close()">Close</button>
+      <iframe src="/privacy.html#embedded" title="SpotiSqz privacy policy" loading="lazy"></iframe>
+    </dialog>
   `,
   styles: `
     dialog {
@@ -57,6 +61,21 @@ import { version } from '../../package.json';
       border: 1px solid #8ba8bf;
       border-radius: 10px;
       color: #17212b;
+    }
+    .policy {
+      width: min(96vw, 680px);
+      padding: 0;
+    }
+    .policy button {
+      width: auto;
+      margin: 6px 12px 6px auto;
+      padding-inline: 16px;
+    }
+    iframe {
+      display: block;
+      width: 100%;
+      height: calc(88dvh - 56px);
+      border: 0;
     }
     dialog::backdrop {
       background: #17212b66;
@@ -115,6 +134,14 @@ export class Settings {
   showLog = output<void>();
   confirming = signal(false);
   private panel = viewChild.required<ElementRef<HTMLDialogElement>>('panel');
+
+  private privacy = viewChild.required<ElementRef<HTMLDialogElement>>('privacy');
+
+  openPrivacy(event: MouseEvent) {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    this.privacy().nativeElement.showModal();
+  }
 
   open() {
     this.confirming.set(false);

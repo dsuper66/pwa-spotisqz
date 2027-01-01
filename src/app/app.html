@@ -1,7 +1,7 @@
 <header>
   @if (!auth.connected() && !restoringDisplay() && !deleting()) {
     <button class="connect" (click)="auth.login()">Connect Spotify</button>
-    <a class="privacy" href="/privacy.html" target="_blank" rel="noopener noreferrer"
+    <a class="privacy" href="/privacy.html" (click)="settings.openPrivacy($event)"
       >Privacy policy</a
     >
   }
