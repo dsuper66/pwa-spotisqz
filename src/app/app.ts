@@ -11,6 +11,7 @@ import {
 } from '@angular/core';
 
 import { planMove, sameOrder } from './playlist-move';
+import { SpotifyAttribution } from './spotify-attribution';
 import { DatePipe } from '@angular/common';
 import { SpotifyAuthService } from './spotify-auth.service';
 
@@ -48,7 +49,7 @@ interface Recovery {
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [DatePipe],
+  imports: [DatePipe, SpotifyAttribution],
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
@@ -227,6 +228,24 @@ export class App {
   trackLabel(track: SpotifyTrack): string {
     return track.artist ? track.name + ' : ' + track.artist : track.name;
   }
+
+  // Keep outbound links separate from the in-app playlist jump. A selected
+  // square takes precedence over a track playing in another collection.
+  attributedTrack = computed(() => {
+    const index = this.moveIndex();
+    const selected = index === null ? undefined : this.tracks()[index];
+    const current = this.current()?.item;
+    if (selected) {
+      if (
+        !selected.external_urls?.spotify &&
+        selected.uri === current?.uri &&
+        current?.external_urls
+      )
+        return { ...selected, external_urls: current.external_urls };
+      return selected;
+    }
+    return current ? { ...current, artist: current.artists?.map((a) => a.name).join(', ') } : null;
+  });
 
   trackSummary = computed(() => {
     const name = this.daily()?.[0].day ?? this.selectedPlaylist()?.name;
@@ -927,6 +946,7 @@ export class App {
       await history.observe({
         track: {
           uri: item.uri,
+          external_urls: item.external_urls,
           id: item.id || item.uri.split(':')[2],
           name: item.name,
           artist: item.artists?.map((a) => a.name).join(', '),

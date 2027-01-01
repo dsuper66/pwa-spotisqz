@@ -308,6 +308,7 @@ it('records observed playback on Home and replays the selected suffix without cr
   app.playlists.set([{ id: 'source', name: 'Vocals', uri: 'spotify:playlist:source' }]);
   const track = (name: string) => ({
     uri: 'spotify:track:' + name,
+    external_urls: { spotify: 'https://open.spotify.com/track/' + name + '?si=history' },
     name,
     artists: [{ name: 'Vocalist' }],
     album: { uri: 'spotify:album:album', name: 'Album', images: [{ url: 'cover' }] },
@@ -359,6 +360,10 @@ it('records observed playback on Home and replays the selected suffix without cr
     app.daily()!.map((entry) => new Date(entry.playedAt).toTimeString().slice(0, 5)),
   );
   await app.playTrack(1);
+  fixture.detectChanges();
+  expect(fixture.nativeElement.querySelector('app-spotify-attribution a').href).toBe(
+    'https://open.spotify.com/track/B?si=history',
+  );
   expect(request).toHaveBeenCalledTimes(2);
   expect(request.mock.calls[1][0]).toContain('/me/player/play?device_id=browser');
   expect(JSON.parse(String(request.mock.calls[1][1]?.body))).toEqual({
@@ -450,6 +455,9 @@ it('follows the browser player and opens the current playlist from Home without 
   app.playlists.set([playlist]);
   listeners.get('player_state_changed')!(state);
   fixture.detectChanges();
+  expect(fixture.nativeElement.querySelector('app-spotify-attribution a').href).toBe(
+    'https://open.spotify.com/track/a',
+  );
   const button = fixture.nativeElement.querySelector('[aria-label="Pause"]');
   expect(button).toBeTruthy();
   expect(fixture.nativeElement.querySelector('.playlist-link').textContent).toContain(
@@ -1391,4 +1399,68 @@ describe('single playlist move', () => {
       if (mode === 'verify') expect(reload).toHaveBeenCalledTimes(2);
     },
   );
+});
+
+it('keeps attributed playlist and track links outside playback and move controls', async () => {
+  const fixture = TestBed.createComponent(App);
+  await fixture.whenStable();
+  const app = fixture.componentInstance;
+  const root: HTMLElement = fixture.nativeElement;
+  app.auth.connected.set(true);
+  app.browserDeviceId.set('browser');
+  app.selectedPlaylist.set({
+    id: 'abc',
+    name: 'Vocals',
+    uri: 'spotify:playlist:abc',
+    external_urls: { spotify: 'https://open.spotify.com/playlist/abc?si=provided' },
+  });
+  app.tracks.set([
+    { name: 'Earlier', uri: 'spotify:track:A' },
+    {
+      name: 'Selected',
+      artist: 'Artist',
+      uri: 'spotify:track:B',
+      external_urls: { spotify: 'https://open.spotify.com/track/B?si=provided' },
+    },
+  ]);
+  app.playingIndex.set(0);
+  app.selectedIndex.set(1);
+  fixture.detectChanges();
+  const links = () =>
+    Array.from(root.querySelectorAll<HTMLAnchorElement>('app-spotify-attribution a'));
+  expect(links().map((a) => a.href)).toEqual([
+    'https://open.spotify.com/playlist/abc?si=provided',
+    'https://open.spotify.com/track/B?si=provided',
+  ]);
+  expect(links()[1].ariaLabel).toContain('Selected — Artist');
+  expect(root.querySelector('img[alt="Spotify"]')?.getAttribute('width')).toBe('80');
+  const tap = vi.spyOn(app, 'tapTrack');
+  const play = vi.spyOn(app, 'playTrack');
+  const edit = vi.spyOn(app, 'insertTrack');
+  app.moveSource.set(1);
+  fixture.detectChanges();
+  for (const link of links()) {
+    expect(link.target).toBe('_blank');
+    expect(link.rel).toContain('noopener');
+    expect(link.closest('button, .track-grid')).toBeNull();
+    link.addEventListener('click', (e) => e.preventDefault());
+    link.click();
+  }
+  expect(tap).not.toHaveBeenCalled();
+  expect(play).not.toHaveBeenCalled();
+  expect(edit).not.toHaveBeenCalled();
+  expect(app.destination()).toBeNull();
+  app.cancelMove();
+  app.selectedIndex.set(null);
+  fixture.detectChanges();
+  expect(links()[1].href).toBe('https://open.spotify.com/track/A');
+  app.tracks.set([
+    {
+      name: 'Local',
+      uri: 'spotify:local:artist:album:title:9',
+      external_urls: { spotify: 'https://open.spotify.com.example.org/track/A' },
+    },
+  ]);
+  fixture.detectChanges();
+  expect(links()).toHaveLength(1);
 });

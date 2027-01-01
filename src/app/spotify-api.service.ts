@@ -4,6 +4,7 @@ import { SpotifyAuthService } from './spotify-auth.service';
 // The playlist properties our interface currently needs.
 // Spotify returns more properties, but we don't need to declare them all.
 export interface SpotifyPlaylist {
+  external_urls?: { spotify?: string };
   owner?: { id: string };
   collaborative?: boolean;
   public?: boolean | null;
@@ -23,6 +24,7 @@ interface PlaylistPage {
 // The information Spotify returns about a track or episode.
 // We only declare the fields we currently need.
 export interface SpotifyItem {
+  external_urls?: { spotify?: string };
   id?: string | null;
   album?: { name: string; uri?: string; images?: { url: string }[] };
   duration_ms?: number;
@@ -52,6 +54,7 @@ interface PlaylistItemsPage {
 
 // One square in our track grid.
 export interface SpotifyTrack {
+  external_urls?: { spotify?: string };
   // Absolute Spotify index, including unavailable items on earlier pages.
   position?: number;
   artist?: string;
@@ -153,6 +156,7 @@ export class SpotifyApiService {
 
         tracks.push({
           position: index,
+          external_urls: item.external_urls,
           name: item.name,
           artist: item.artists
             ?.map((artist) => artist.name)

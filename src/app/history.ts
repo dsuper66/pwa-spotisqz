@@ -24,6 +24,7 @@ export interface Observation {
 
 interface Checkpoint {
   uri: string;
+  hasSpotifyUrl?: boolean;
   position: number;
   duration?: number;
   uid?: string;
@@ -198,6 +199,7 @@ export class ListeningHistory {
       if (!event.playing) return;
       const checkpoint: Checkpoint = {
         uri: track.uri,
+        hasSpotifyUrl: !!track.external_urls?.spotify || (!fresh && !!last?.hasSpotifyUrl),
         position: event.position ?? (fresh ? 0 : (last?.position ?? 0)),
         duration: event.duration ?? (fresh ? undefined : last?.duration),
         uid: event.uid || (fresh ? undefined : last?.uid),
@@ -207,18 +209,24 @@ export class ListeningHistory {
       };
       const plays = tx.objectStore('plays');
       if (!fresh && last) {
-        // The SDK can omit context even when the Web API knows the source.
-        if (last.key !== undefined && !last.sourceUri && track.sourceUri) {
+        // The Web API can fill in context and links missing from an SDK event.
+        const addSource = !last.sourceUri && track.sourceUri;
+        const addLink = !last.hasSpotifyUrl && track.external_urls?.spotify;
+        if (last.key !== undefined && (addSource || addLink)) {
           const saved = plays.get(last.key);
           saved.onsuccess = () => {
-            if (saved.result)
-              plays.put(
-                { ...saved.result, sourceUri: track.sourceUri, sourceName: track.sourceName },
-                last.key,
-              );
+            const play: Play | undefined = saved.result;
+            if (!play) return;
+            if (addSource) {
+              play.sourceUri = track.sourceUri;
+              play.sourceName = track.sourceName;
+            }
+            if (addLink) play.external_urls = track.external_urls;
+            plays.put(play, last.key);
           };
         }
         if (
+          addLink ||
           last.position !== checkpoint.position ||
           last.uid !== checkpoint.uid ||
           last.sourceUri !== checkpoint.sourceUri ||
@@ -229,6 +237,7 @@ export class ListeningHistory {
         return;
       }
       const play = source ? { ...source, playedAt: track.playedAt, day: track.day } : track;
+      if (source && track.external_urls?.spotify) play.external_urls = track.external_urls;
       const added = plays.add(play);
       added.onsuccess = () => state.put({ ...checkpoint, key: added.result }, 'last');
       const count = days.get(track.day);

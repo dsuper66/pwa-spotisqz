@@ -108,3 +108,18 @@ it('fills in a late playlist context without splitting a play across midnight', 
   expect(play.playedAt).toBe(midnight - 500);
   history.close();
 });
+
+it('keeps a Spotify link supplied after an SDK event across restarts', async () => {
+  const history = await ListeningHistory.open('late-link');
+  await history.observe(event('A'));
+  const poll = event('A', midnight + 1000, 1000);
+  poll.track.external_urls = { spotify: 'https://open.spotify.com/track/A?source=api' };
+  await history.observe(poll);
+  history.close();
+  const reopened = await ListeningHistory.open('late-link');
+  const plays = await reopened.read(poll.track.day);
+  expect(plays).toHaveLength(1);
+  expect(plays[0].external_urls).toEqual(poll.track.external_urls);
+  expect(plays[0].sourceUri).toBe('spotify:playlist:original');
+  reopened.close();
+});

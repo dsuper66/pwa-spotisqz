@@ -217,6 +217,7 @@
       }
     </div>
   }
+  <app-spotify-attribution [playlist]="selectedPlaylist()" [track]="attributedTrack()" />
 }
 
 <dialog #diagnostics aria-label="Connection log" class="diagnostics">
@@ -250,5 +251,8 @@
       <button (click)="insertTrack(true)">After</button>
       <button (click)="cancelMove()">Cancel</button>
     </div>
+    @if (destination() !== null) {
+      <app-spotify-attribution [track]="tracks()[destination()!]" />
+    }
   }
 </dialog>
