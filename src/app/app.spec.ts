@@ -1428,6 +1428,9 @@ it('keeps attributed playlist and track links outside playback and move controls
   fixture.detectChanges();
   const links = () =>
     Array.from(root.querySelectorAll<HTMLAnchorElement>('app-spotify-attribution a'));
+  const bar = root.querySelector('app-spotify-attribution')!;
+  expect(bar.querySelector('span')?.textContent).toBe('Open');
+  expect(links().map((a) => a.textContent.trim())).toEqual(['Playlist', 'Track']);
   expect(links().map((a) => a.href)).toEqual([
     'https://open.spotify.com/playlist/abc?si=provided',
     'https://open.spotify.com/track/B?si=provided',

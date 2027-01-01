@@ -13,6 +13,9 @@ function spotifyUrl(item: SpotifyTrack) {
   selector: 'app-spotify-attribution',
   template: `
     <img src="spotify-full-green.svg" width="80" alt="Spotify" />
+    @if (links().length) {
+      <span>Open</span>
+    }
     @for (link of links(); track link.kind) {
       <a
         [href]="link.url"
@@ -37,7 +40,6 @@ function spotifyUrl(item: SpotifyTrack) {
             <path d="M7 3H2v11h11V9 M9 2h5v5 M14 2L7 9" />
           </svg>
         </strong>
-        Open in Spotify
       </a>
     } @empty {
       <a
@@ -45,7 +47,7 @@ function spotifyUrl(item: SpotifyTrack) {
         target="_blank"
         rel="noopener noreferrer"
         aria-label="Open Spotify (external link)"
-        >Open Spotify</a
+        >Open</a
       >
     }
   `,
@@ -57,6 +59,11 @@ function spotifyUrl(item: SpotifyTrack) {
       justify-content: center;
       flex-wrap: wrap;
       background: white;
+      color: #17212b;
+      font:
+        12px/1.35 system-ui,
+        sans-serif;
+      white-space: nowrap;
     }
     /* Unmodified Full_Logo_Green_RGB.svg from Spotify's design asset pack.
        At 80px wide it is 22px tall. Reserve half its height on every side. */
@@ -71,13 +78,21 @@ function spotifyUrl(item: SpotifyTrack) {
       min-height: 44px;
       padding-inline: 5px;
       color: #174e77;
-      font:
-        12px/1.35 system-ui,
-        sans-serif;
       text-underline-offset: 2px;
     }
     strong {
-      font-size: 13px;
+      display: flex;
+      align-items: center;
+      gap: 3px;
+    }
+    @media (max-width: 355px) {
+      img {
+        width: 72px;
+        padding: 10px;
+      }
+      a {
+        padding-inline: 3px;
+      }
     }
   `,
 })
