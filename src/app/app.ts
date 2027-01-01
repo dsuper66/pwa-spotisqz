@@ -27,6 +27,8 @@ import { ListeningHistory, localDay, Play } from './history';
 
 import { ConnectionLog } from './connection-log';
 
+type PlaylistContents = Awaited<ReturnType<SpotifyApiService['playlistContents']>>;
+
 interface ResumePoint {
   uri: string;
   context?: string;
@@ -277,6 +279,10 @@ export class App {
         ? (this.history()?.days().length ?? 0)
         : this.playlists().length;
 
+    return this.columnsFor(count);
+  });
+
+  columnsFor(count: number) {
     const { width, height } = this.gridSize();
     const gap = 2; // Must match the CSS gap.
     const minimumTileSize = 40;
@@ -307,7 +313,7 @@ export class App {
 
     // It cannot all fit: keep readable tiles and allow vertical scrolling.
     return maximumColumns;
-  });
+  }
 
   // Portrait tiles: height is 1.25 times their width.
   gridTileHeight = computed(() => {
@@ -598,6 +604,18 @@ export class App {
   // LOAD PLAYLISTS
   private playlistRevision = 0;
 
+  private setPlaylists(playlists: SpotifyPlaylist[]) {
+    // Sort alphabetically, ignoring differences in case.
+    this.playlists.set(
+      [...playlists].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, {
+          sensitivity: 'base',
+          numeric: true,
+        }),
+      ),
+    );
+  }
+
   async loadPlaylists(): Promise<void> {
     const revision = ++this.playlistRevision;
     this.playlistFailed.set(false);
@@ -608,16 +626,7 @@ export class App {
       const playlists = await this.api.getPlaylists();
       if (revision !== this.playlistRevision || !this.auth.connected()) return;
 
-      // Sort alphabetically, ignoring differences in case.
-      this.playlists.set(
-        [...playlists].sort((a, b) =>
-          a.name.localeCompare(b.name, undefined, {
-            sensitivity: 'base',
-            numeric: true,
-          }),
-        ),
-      );
-
+      this.setPlaylists(playlists);
       this.playlistStatus.set(playlists.length ? '' : 'No playlists found.');
     } catch (error) {
       if (revision !== this.playlistRevision || !this.auth.connected()) return;
@@ -671,32 +680,313 @@ export class App {
   }
 
   private userId = signal<string | undefined>(undefined);
-  editable = computed(() => {
-    const list = this.selectedPlaylist();
-    return (
-      !!list &&
-      !this.daily() &&
-      (list.collaborative === true || (!!this.userId() && this.userId() === list.owner?.id))
-    );
-  });
-  hasEditScope = computed(() => {
-    const visibility = this.selectedPlaylist()?.public;
+  private ownsOrCollaborates(list: SpotifyPlaylist) {
+    return list.collaborative === true || (!!this.userId() && this.userId() === list.owner?.id);
+  }
+
+  private hasScope(list: SpotifyPlaylist) {
     const scopes = this.auth.scopes();
     return (
-      (visibility === false || scopes.includes('playlist-modify-public')) &&
-      (visibility === true || scopes.includes('playlist-modify-private'))
+      (list.public === false || scopes.includes('playlist-modify-public')) &&
+      (list.public === true || scopes.includes('playlist-modify-private'))
     );
+  }
+
+  editable = computed(() => {
+    const list = this.selectedPlaylist();
+    return !!list && !this.daily() && this.ownsOrCollaborates(list);
   });
+  hasEditScope = computed(
+    () => !!this.selectedPlaylist() && this.hasScope(this.selectedPlaylist()!),
+  );
+  writable = computed(() =>
+    this.playlists().filter((p) => this.ownsOrCollaborates(p) && this.hasScope(p)),
+  );
+  canCreatePlaylist = computed(() => this.auth.scopes().includes('playlist-modify-private'));
+  playlistName = signal('');
+  needsConsent = computed(
+    () =>
+      !this.canCreatePlaylist() &&
+      !this.writable().length &&
+      ((this.editable() && !this.hasEditScope()) ||
+        this.playlists().some((p) => this.ownsOrCollaborates(p))),
+  );
+  editDialog = viewChild<ElementRef<HTMLDialogElement>>('editDialog');
+  editStep = signal<'menu' | 'remove' | 'move' | 'add' | 'duplicate'>('menu');
+  editIndex = signal<number | null>(null);
+  editTrack = computed(() => this.tracks()[this.moveIndex() ?? -1]);
+  editBusy = signal('');
+  private duplicateTarget?: { list: SpotifyPlaylist; moving: boolean };
+  destinations = computed(() =>
+    this.writable().filter(
+      (p) => this.editStep() !== 'move' || p.id !== this.selectedPlaylist()?.id,
+    ),
+  );
+  canRemove = computed(
+    () =>
+      this.editable() &&
+      this.hasEditScope() &&
+      this.editTrack()?.position !== undefined &&
+      !!this.browserDeviceId(),
+  );
+  canAdd = computed(
+    () =>
+      !!this.editTrack()?.uri?.startsWith('spotify:track:') &&
+      (this.canCreatePlaylist() || !!this.writable().length),
+  );
+  canTransfer = computed(
+    () =>
+      this.canRemove() &&
+      this.canAdd() &&
+      (this.canCreatePlaylist() ||
+        this.writable().some((list) => list.id !== this.selectedPlaylist()?.id)),
+  );
+
+  openEdit() {
+    if (this.editBusy() || this.savingMove() || this.editIndex() !== null || !this.editTrack())
+      return;
+    // Playback can advance while the menu is open. Pin the chosen occurrence.
+    this.editIndex.set(this.moveIndex());
+    this.editStep.set('menu');
+    this.playlistStatus.set('');
+    this.editDialog()?.nativeElement.showModal();
+  }
+
+  closeEdit() {
+    if (this.editBusy()) return;
+    this.editIndex.set(null);
+    this.duplicateTarget = undefined;
+    this.editStep.set('menu');
+    const dialog = this.editDialog()?.nativeElement;
+    if (dialog?.open) dialog.close();
+  }
+
+  reorderHere() {
+    if (this.editIndex() === null || !this.canMove()) return;
+    this.beginMove();
+    this.closeEdit();
+  }
+
+  private rememberContents(list: SpotifyPlaylist, data: PlaylistContents, snapshot: string) {
+    list.snapshot_id = snapshot;
+    if (list.items) list.items.total = data.slots.length;
+    if (list.tracks) list.tracks.total = data.slots.length;
+    this.playlists.update((lists) => [...lists]);
+  }
+
+  private async checkSource(list: SpotifyPlaylist) {
+    const source = await this.api.readForEdit(list.id);
+    if (
+      (list.snapshot_id && source.snapshot !== list.snapshot_id) ||
+      !sameOrder(source.tracks, this.tracks())
+    ) {
+      this.rememberContents(list, source, source.snapshot);
+      this.tracks.set(source.tracks);
+      this.selectedIndex.set(null);
+      this.playingIndex.set(null);
+      if (this.freshStart()) this.freshStart.set('choose');
+      throw new Error('Playlist changed. Select the track again.');
+    }
+    return source;
+  }
+
+  private matchesSlots(actual: PlaylistContents, expected: (string | null)[]) {
+    return (
+      actual.slots.length === expected.length &&
+      expected.every((slot, i) => slot === actual.slots[i])
+    );
+  }
+
+  // Spotify may briefly serve the previous order. Retry the read, never the write.
+  private async confirmOrder(list: SpotifyPlaylist, expected: (string | null)[]) {
+    for (const delay of [0, 500]) {
+      if (delay) await new Promise((resolve) => window.setTimeout(resolve, delay));
+      const actual = await this.api.playlistContents(list.id);
+      if (this.matchesSlots(actual, expected)) return actual;
+    }
+    throw new Error('Could not verify the saved order.');
+  }
+
+  private afterRemoval(list: SpotifyPlaylist, actual: PlaylistContents, removed: number) {
+    // Keep the surviving playing occurrence, or start at the next available
+    // square when the playing occurrence itself was removed. Nothing is selected.
+    const playing = this.playingIndex();
+    const nextIndex =
+      playing === null || playing === removed
+        ? Math.min(removed, actual.tracks.length - 1)
+        : playing - Number(playing > removed);
+    this.useSavedOrder(list, actual.tracks, actual.tracks[nextIndex]?.position);
+    this.selectedIndex.set(null);
+  }
+
+  async continueDuplicate() {
+    const target = this.duplicateTarget;
+    if (!target || this.editStep() !== 'duplicate' || this.editBusy()) return;
+    await this.commitEdit(target.list, true);
+  }
+
+  async commitEdit(destinationChoice?: SpotifyPlaylist | string, allowDuplicate = false) {
+    const newName = typeof destinationChoice === 'string' ? destinationChoice : undefined;
+    let target = typeof destinationChoice === 'object' ? destinationChoice : undefined;
+    const step = this.editStep();
+    const moving = step === 'move' || (step === 'duplicate' && this.duplicateTarget?.moving);
+    const removing = moving || step === 'remove';
+    const list = this.selectedPlaylist();
+    const index = this.editIndex();
+    const track = this.editTrack();
+    if (
+      this.editBusy() ||
+      this.savingMove() ||
+      index === null ||
+      !track?.uri ||
+      !this.auth.connected()
+    )
+      return;
+    if (removing && (!this.canRemove() || !list)) return;
+    if (target) {
+      if (!this.canAdd() || !this.writable().includes(target) || (moving && target.id === list?.id))
+        return;
+      if (
+        allowDuplicate ? this.duplicateTarget?.list !== target : step !== 'move' && step !== 'add'
+      )
+        return;
+    } else if (newName !== undefined) {
+      if (
+        !newName.trim() ||
+        !this.canCreatePlaylist() ||
+        !this.canAdd() ||
+        (step !== 'add' && step !== 'move')
+      )
+        return;
+    } else if (step !== 'remove') return;
+
+    this.editBusy.set('Checking playlist…');
+    let append: 'none' | 'sent' | 'verified' = 'none';
+    let removalOrder: (string | null)[] | undefined;
+    let paused = false;
+    let keepOpen = false;
+    try {
+      if (newName !== undefined) {
+        this.editBusy.set('Creating private playlist…');
+        const created = await this.api.createPrivatePlaylist(newName);
+        if (this.destroyed || !this.auth.connected()) return;
+        // Use the returned ID, never a name lookup. The overview endpoint can
+        // lag behind creation, and multiple playlists may have the same name.
+        target = created;
+        this.setPlaylists([...this.playlists().filter((p) => p.id !== created.id), created]);
+        this.editBusy.set('Checking playlist…');
+      }
+      const destination = target ? await this.api.readForEdit(target.id) : null;
+      const uri = track.originalUri ?? track.uri;
+      if (
+        target &&
+        destination &&
+        !allowDuplicate &&
+        (destination.slots.includes(uri) ||
+          destination.slots.includes(track.uri) ||
+          destination.tracks.some((t) => t.uri === track.uri))
+      ) {
+        this.duplicateTarget = { list: target, moving: !!moving };
+        this.editStep.set('duplicate');
+        keepOpen = true;
+        return;
+      }
+      const source = removing && list ? await this.checkSource(list) : null;
+      if (target && destination) {
+        await this.api.requireSnapshot(target.id, destination.snapshot);
+        this.editBusy.set('Adding track…');
+        append = 'sent';
+        const saved = await this.api.appendTrack(target.id, uri);
+        // The write is never repeated. Only a verified append permits removal.
+        const actual = await this.confirmOrder(target, [...destination.slots, uri]);
+        append = 'verified';
+        this.rememberContents(target, actual, saved);
+        if (target.id === list?.id) {
+          list.snapshot_id = saved;
+          this.tracks.set(actual.tracks);
+        }
+      }
+      if (list && source) {
+        if (this.destroyed || !this.auth.connected() || this.selectedPlaylist() !== list)
+          throw new Error('Source unavailable.');
+        this.editBusy.set('Removing track…');
+        const player = this.browserPlayer;
+        if (!player) throw new Error('Player disconnected.');
+        this.savingMove.set(true);
+        this.playbackRevision++;
+        await this.pauseForEdit(player);
+        paused = true;
+        this.browserPlaying.set(false);
+        this.resumeAfterReload = this.lastBrowserTrack = undefined;
+        this.autoplayAttempt = undefined;
+        this.autoplayUntil = 0;
+        this.recoveredIndex.set(null);
+        const position = track.position!;
+        removalOrder = source.slots.filter((_, i) => i !== position);
+        const saved = await this.api.removeOccurrence(list.id, position, source.snapshot);
+        const actual = await this.confirmOrder(list, removalOrder);
+        this.rememberContents(list, actual, saved);
+        this.afterRemoval(list, actual, index);
+      }
+      this.playlistStatus.set(target ? (moving ? 'Moved to ' : 'Added to ') + target.name : '');
+    } catch (error) {
+      let message =
+        append === 'verified'
+          ? 'Added to destination, but couldn’t remove from source.'
+          : append === 'sent'
+            ? 'Could not confirm the addition. Check the destination before trying again.'
+            : String(error);
+      const affected = paused ? list : append === 'sent' ? target : null;
+      if (affected) {
+        try {
+          const actual = await this.api.readForEdit(affected.id);
+          this.rememberContents(affected, actual, actual.snapshot);
+          if (affected.id === list?.id) {
+            // A lost DELETE response may still have changed the playlist.
+            if (removalOrder && this.matchesSlots(actual, removalOrder)) {
+              this.afterRemoval(list, actual, index);
+              message = target ? 'Moved to ' + target.name : '';
+            } else if (paused)
+              this.useSavedOrder(
+                list,
+                actual.tracks,
+                sameOrder(actual.tracks, this.tracks()) ? track.position : undefined,
+              );
+            else this.tracks.set(actual.tracks);
+          }
+        } catch {
+          if (affected.id === list?.id) {
+            this.tracks.set([]);
+            this.selectedIndex.set(null);
+            this.playingIndex.set(null);
+            if (paused) this.freshStart.set('choose');
+          }
+          message += ' Could not refresh the playlist. Reopen it to check.';
+        }
+      }
+      if (newName !== undefined && target && append !== 'verified')
+        message = `Created “${target.name}”. ${message}`;
+      this.playlistStatus.set(message);
+    } finally {
+      this.savingMove.set(false);
+      this.editBusy.set('');
+      if (!keepOpen) this.closeEdit();
+    }
+  }
+
   moveSource = signal<number | null>(null);
   destination = signal<number | null>(null);
   savingMove = signal(false);
   insertDialog = viewChild<ElementRef<HTMLDialogElement>>('insertDialog');
-  moveIndex = computed(() => this.moveSource() ?? this.selectedIndex() ?? this.playingIndex());
+  moveIndex = computed(
+    () => this.moveSource() ?? this.editIndex() ?? this.selectedIndex() ?? this.playingIndex(),
+  );
   canMove = computed(
     () =>
       this.editable() &&
       this.hasEditScope() &&
       this.moveIndex() !== null &&
+      this.editTrack()?.position !== undefined &&
       this.tracks().length > 1 &&
       !!this.browserDeviceId() &&
       !this.startingPlayback() &&
@@ -737,17 +1027,17 @@ export class App {
   }
 
   // A suspended phone can leave an SDK promise pending. Never submit a
-  // reorder unless the pause completed or the player was already idle.
-  private async pauseForMove(player: Spotify.Player) {
+  // source edit unless the pause completed or the player was already idle.
+  private async pauseForEdit(player: Spotify.Player) {
     let timer: number | undefined;
     const timeout = new Promise<never>((_, reject) => {
-      timer = window.setTimeout(() => reject(new Error('Pause timed out. Move cancelled.')), 8000);
+      timer = window.setTimeout(() => reject(new Error('Pause timed out. Edit cancelled.')), 8000);
     });
     try {
       const state = await Promise.race([player.getCurrentState(), timeout]);
       if (this.browserPlaying() || state?.paused === false)
         await Promise.race([player.pause(), timeout]);
-      if (player !== this.browserPlayer) throw new Error('Player disconnected before move.');
+      if (player !== this.browserPlayer) throw new Error('Player disconnected before edit.');
     } finally {
       window.clearTimeout(timer);
     }
@@ -771,7 +1061,7 @@ export class App {
     let paused = false;
     let saved: string | undefined;
     try {
-      await this.pauseForMove(player);
+      await this.pauseForEdit(player);
       paused = true;
       this.browserPlaying.set(false);
       this.resumeAfterReload = this.lastBrowserTrack = undefined;
@@ -788,8 +1078,7 @@ export class App {
       const actual = await this.api.getPlaylistTracks(list.id);
       // Verify the occurrences themselves. A separate metadata read can
       // return a different snapshot even when the grid is already correct.
-      if (!sameOrder(actual, plan.expected))
-        throw new Error('Could not verify the saved order.');
+      if (!sameOrder(actual, plan.expected)) throw new Error('Could not verify the saved order.');
       list.snapshot_id = saved;
       this.useSavedOrder(list, actual, plan.position);
       this.playlistStatus.set('');
@@ -1013,6 +1302,7 @@ export class App {
         revision !== this.playbackRevision ||
         navigation !== this.playlistRevision ||
         this.savingMove() ||
+        this.editIndex() !== null ||
         this.destroyed ||
         !this.auth.connected() ||
         document.visibilityState !== 'visible' ||
@@ -1088,6 +1378,7 @@ export class App {
   }
 
   private clearSelection() {
+    this.closeEdit();
     this.cancelMove();
     this.autoplayAttempt = undefined;
     this.autoplayUntil = 0;
@@ -1714,6 +2005,12 @@ export class App {
         );
         if (!response.ok) throw new Error(`Could not start updated playlist (${response.status}).`);
         if (player !== this.browserPlayer) return;
+        if (this.selectedPlaylist()?.uri === fresh.context) {
+          const index = this.tracks().findIndex(
+            (t) => t.position === fresh.position && t.uri === fresh.uri,
+          );
+          if (index >= 0) this.selectedIndex.set(index);
+        }
         this.freshStart.set(null);
         this.resumeAfterReload = undefined;
         this.browserPlayerStatus.set('');

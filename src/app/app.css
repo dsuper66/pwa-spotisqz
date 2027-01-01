@@ -227,6 +227,8 @@ p {
 .diagnostics {
   width: min(85vw, 480px);
   padding: 12px;
+}
+dialog {
   border: 1px solid #8ba8bf;
   border-radius: 10px;
 }
@@ -279,15 +281,14 @@ p {
   outline-offset: -2px;
 }
 
-.insert-dialog {
+.insert-dialog,
+.edit-dialog {
   width: min(80vw, 340px);
   text-align: center;
   overflow-wrap: anywhere;
-  border: 1px solid #8ba8bf;
-  border-radius: 10px;
 }
 
-.insert-dialog::backdrop {
+dialog::backdrop {
   background: #17212b66;
 }
 
@@ -299,4 +300,29 @@ p {
   flex: 1 0 auto;
   padding-inline: 6px;
   white-space: nowrap;
+}
+
+.edit-dialog > button {
+  width: 100%;
+  min-height: 44px;
+  margin-top: 5px;
+}
+.edit-dialog.picking[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: min(94vw, 580px);
+  height: 92dvh;
+  padding: 6px;
+}
+.edit-dialog .track-square {
+  aspect-ratio: 4 / 5;
+  width: 100%;
+}
+
+.edit-dialog input {
+  box-sizing: border-box;
+  width: 100%;
+  font: inherit;
+  min-height: 44px;
 }

@@ -1181,6 +1181,13 @@ describe('single playlist move', () => {
     dialog.close = () => {
       dialog.open = false;
     };
+    const edit = root.querySelector<HTMLDialogElement>('.edit-dialog')!;
+    edit.showModal = () => {
+      edit.open = true;
+    };
+    edit.close = () => {
+      edit.open = false;
+    };
     const tap = (i: number) => root.querySelectorAll<HTMLButtonElement>('.track-square')[i].click();
     return {
       app,
@@ -1222,6 +1229,8 @@ describe('single playlist move', () => {
     ];
     reload.mockResolvedValue(actual);
     root.querySelector<HTMLButtonElement>('.track-row button')!.click();
+    fixture.detectChanges();
+    root.querySelectorAll<HTMLButtonElement>('.edit-dialog button')[1].click();
     fixture.detectChanges();
     expect(root.querySelector('.track-summary')!.textContent).toContain('Tap destination');
     app.applyPlayback('spotify:playlist:one', 'spotify:track:C');

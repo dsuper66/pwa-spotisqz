@@ -166,6 +166,12 @@ export class SpotifyAuthService {
     const token = await this.token();
     const response = await send(token);
     if (response.status !== 401) return response;
+    // A positional delete or append must never be replayed automatically.
+    if (init.method === 'POST' || init.method === 'DELETE') {
+      if (!this.loggedOut && token === sessionStorage.getItem('spotify-access-token'))
+        sessionStorage.setItem('spotify-expiry', '1');
+      return response;
+    }
     const retry = await send(await this.token(token));
     if (retry.status === 401) return this.expired();
     return retry;

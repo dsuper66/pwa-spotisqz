@@ -164,14 +164,17 @@
             }
           }
         </div>
-        @if (editable()) {
-          @if (!hasEditScope()) {
-            <button (click)="auth.login()">Enable editing</button>
-          } @else if (moveSource() !== null) {
-            <button (click)="cancelMove()">Cancel</button>
-          } @else {
-            <button [disabled]="!canMove()" (click)="beginMove()">Move</button>
-          }
+        @if (needsConsent()) {
+          <button (click)="auth.login()">Enable editing</button>
+        } @else if (moveSource() !== null) {
+          <button (click)="cancelMove()">Cancel</button>
+        } @else {
+          <button
+            [disabled]="!editTrack() || startingPlayback() || toggling() || savingMove()"
+            (click)="openEdit()"
+          >
+            Edit
+          </button>
         }
       </div>
     } @else {
@@ -280,4 +283,93 @@
       <app-spotify-attribution [track]="tracks()[destination()!]" />
     }
   }
+</dialog>
+
+<dialog
+  #editDialog
+  class="edit-dialog"
+  [class.picking]="editStep() === 'move' || editStep() === 'add'"
+  aria-label="Edit track"
+  (cancel)="$event.preventDefault(); closeEdit()"
+>
+  @if (editIndex() !== null && editTrack(); as track) {
+    @if (editBusy()) {
+      <p role="status">{{ editBusy() }}</p>
+    } @else {
+      @switch (editStep()) {
+        @case ('menu') {
+          <strong>{{ trackLabel(track) }}</strong>
+          <button [disabled]="!canRemove()" (click)="editStep.set('remove')">
+            Remove from here…
+          </button>
+          <button [disabled]="!canMove()" (click)="reorderHere()">Reorder here…</button>
+          <button [disabled]="!canTransfer()" (click)="editStep.set('move')">
+            Move to playlist…
+          </button>
+          <button [disabled]="!canAdd()" (click)="editStep.set('add')">Copy to playlist…</button>
+        }
+        @case ('remove') {
+          <p>Remove {{ track.name }} from {{ selectedPlaylist()?.name }}?</p>
+          <button (click)="commitEdit()">Remove</button>
+        }
+        @case ('duplicate') {
+          <p>Track already exists, continue?</p>
+          <button (click)="continueDuplicate()">Continue</button>
+        }
+        @default {
+          <strong>{{ editStep() === 'move' ? 'Move to playlist' : 'Copy to playlist' }}</strong>
+          @if (canCreatePlaylist()) {
+            <button (click)="playlistName.set(''); nameField.value = ''; nameDialog.showModal()">
+              New playlist…
+            </button>
+          }
+          <div
+            class="track-grid"
+            role="group"
+            aria-label="Destination playlists"
+            [style.grid-template-columns]="
+              'repeat(' + columnsFor(destinations().length) + ', minmax(0, 1fr))'
+            "
+          >
+            @for (list of destinations(); track list.id) {
+              <button class="track-square" (click)="commitEdit(list)">
+                <span class="track-label">{{ list.name }}</span>
+              </button>
+            }
+          </div>
+        }
+      }
+      <button (click)="closeEdit()">Cancel</button>
+      <app-spotify-attribution [track]="track" />
+    }
+  }
+</dialog>
+
+<dialog
+  #nameDialog
+  class="edit-dialog"
+  aria-labelledby="new-title"
+  (close)="playlistName.set(''); nameField.value = ''"
+>
+  <strong id="new-title">New private playlist</strong>
+  <form
+    id="create-playlist"
+    (submit)="$event.preventDefault(); nameDialog.close(); commitEdit(playlistName())"
+  >
+    <label
+      >Playlist name
+      <input
+        #nameField
+        autofocus
+        required
+        pattern=".*\S.*"
+        autocomplete="off"
+        (input)="playlistName.set(nameField.value)"
+      />
+    </label>
+  </form>
+  <button type="submit" form="create-playlist" [disabled]="!playlistName().trim() || !!editBusy()">
+    Create
+  </button>
+  <button (click)="nameDialog.close()">Cancel</button>
 </dialog>

@@ -9,6 +9,8 @@ export interface SpotifyPlaylist {
   collaborative?: boolean;
   public?: boolean | null;
   snapshot_id?: string;
+  items?: { total: number };
+  tracks?: { total: number };
   id: string;
   name: string;
   uri: string;
@@ -57,6 +59,7 @@ export interface SpotifyTrack {
   external_urls?: { spotify?: string };
   // Absolute Spotify index, including unavailable items on earlier pages.
   position?: number;
+  originalUri?: string;
   artist?: string;
   name: string;
   uri: string | null;
@@ -126,8 +129,69 @@ export class SpotifyApiService {
     return playlists;
   }
 
+  async createPrivatePlaylist(name: string): Promise<SpotifyPlaylist> {
+    const trimmed = name.trim();
+    if (!trimmed) throw new Error('Enter a playlist name.');
+    const response = await this.auth.request('https://api.spotify.com/v1/me/playlists', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: trimmed, public: false }),
+    });
+    if (!response.ok) throw new Error(`Could not create playlist (${response.status}).`);
+    const list: SpotifyPlaylist = await response.json();
+    if (!list?.id || list.public !== false)
+      throw new Error('Spotify did not confirm a private playlist. Check your playlists before retrying.');
+    return list;
+  }
+
+  // The grid omits unavailable items. Edits also need every original slot.
+  async playlistContents(id: string) {
+    const slots: (string | null)[] = [];
+    const tracks = await this.getPlaylistTracks(id, slots);
+    return { tracks, slots };
+  }
+
+  async readForEdit(id: string) {
+    const snapshot = await this.playlistSnapshot(id);
+    const contents = await this.playlistContents(id);
+    if (snapshot !== (await this.playlistSnapshot(id)))
+      throw new Error('Playlist changed while loading. Please try again.');
+    return { ...contents, snapshot };
+  }
+
+  async requireSnapshot(id: string, expected: string) {
+    if ((await this.playlistSnapshot(id)) !== expected)
+      throw new Error('Playlist changed. Select the track again.');
+  }
+
+  private async editItems(id: string, method: 'DELETE' | 'POST', body: object): Promise<string> {
+    const response = await this.auth.request(
+      `https://api.spotify.com/v1/playlists/${encodeURIComponent(id)}/items`,
+      {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+    );
+    if (!response.ok) throw new Error(`Spotify rejected the edit (${response.status}).`);
+    const { snapshot_id } = await response.json();
+    if (!snapshot_id) throw new Error('Spotify did not confirm the edit.');
+    return snapshot_id;
+  }
+
+  appendTrack(id: string, uri: string) {
+    return this.editItems(id, 'POST', { uris: [uri] });
+  }
+
+  async removeOccurrence(id: string, position: number, snapshot: string) {
+    // Positions refer to the latest playlist. Check immediately before DELETE.
+    // Never fall back to URI removal: that could delete all copies.
+    await this.requireSnapshot(id, snapshot);
+    return this.editItems(id, 'DELETE', { positions: [position], snapshot_id: snapshot });
+  }
+
   // Retrieve all playlist entries, preserving their original order.
-  async getPlaylistTracks(playlistId: string): Promise<SpotifyTrack[]> {
+  async getPlaylistTracks(playlistId: string, slots?: (string | null)[]): Promise<SpotifyTrack[]> {
     const tracks: SpotifyTrack[] = [];
 
     let position = 0;
@@ -148,6 +212,7 @@ export class SpotifyApiService {
         const index = position++;
         const item = entry?.item ?? entry?.track;
 
+        slots?.push(item?.linked_from?.uri ?? item?.uri ?? null);
         // Omit missing entries and tracks explicitly marked unplayable.
         // An omitted is_playable field does not mean false.
         if (!item || item.is_playable === false) {
@@ -156,6 +221,7 @@ export class SpotifyApiService {
 
         tracks.push({
           position: index,
+          originalUri: item.linked_from?.uri ?? undefined,
           external_urls: item.external_urls,
           name: item.name,
           artist: item.artists
