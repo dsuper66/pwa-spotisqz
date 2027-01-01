@@ -20,7 +20,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('shows only Connect when signed out', async () => {
+it('shows Connect when signed out', async () => {
   const fixture = TestBed.createComponent(App);
   await fixture.whenStable();
   expect(fixture.nativeElement.querySelector('button').textContent.trim()).toBe('Connect Spotify');
@@ -48,7 +48,7 @@ it('keeps a request pink until the matching playlist and track are confirmed', a
     'Play',
     'Next',
     'History',
-    'Logout',
+    'Settings',
   ]);
   const tiles = fixture.nativeElement.querySelectorAll('.track-square');
   tiles[1].click();
@@ -338,7 +338,7 @@ it('records observed playback on Home and replays the selected suffix without cr
       app.browserPlaying() ? 'Pause' : 'Play',
       'Next',
       'History',
-      'Logout',
+      'Settings',
     ]);
     return buttons;
   }

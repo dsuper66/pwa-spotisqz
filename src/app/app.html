@@ -1,6 +1,12 @@
 <header>
-  @if (auth.connected()) {
-    <nav class="playback-controls" aria-label="Playback">
+  @if (!auth.connected() && !restoringDisplay() && !deleting()) {
+    <button class="connect" (click)="auth.login()">Connect Spotify</button>
+    <a class="privacy" href="/privacy.html" target="_blank" rel="noopener noreferrer"
+      >Privacy policy</a
+    >
+  }
+  <nav class="playback-controls" aria-label="App controls">
+    @if (auth.connected()) {
       <button aria-label="Home" (click)="showPlaylists()">⌂</button>
       <button
         aria-label="Previous"
@@ -44,28 +50,36 @@
           <path d="M12 7v5l3 2" />
         </svg>
       </button>
-      <button class="logout" aria-label="Logout" title="Logout" (click)="logout()">
-        <svg
-          aria-hidden="true"
-          width="23"
-          height="23"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        >
-          <path d="M10 3H4v18h6 M9 12h12 M16 7l5 5-5 5" />
-        </svg>
-      </button>
-    </nav>
-  } @else if (!restoringDisplay()) {
-    <button class="connect" (click)="auth.login()">Connect Spotify</button>
-  }
-  <button class="log-button" (click)="copyStatus.set(''); diagnostics.showModal()">Log</button>
+    }
+    <button
+      class="settings-button"
+      aria-label="Settings"
+      title="Settings"
+      (click)="deletionMessage.set(''); settings.open()"
+    >
+      <svg
+        aria-hidden="true"
+        width="23"
+        height="23"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        stroke-linejoin="round"
+      >
+        <path
+          d="M10 2h4l.6 2.6 2 .9 2.3-1.3 2.8 2.9-1.3 2.3.9 2 2.2.6v3.8l-2.6.6-.9 2 1.3 2.3-2.8 2.8-2.3-1.3-2 .9-.6 2.6H10l-.6-2.6-2-.9-2.3 1.3-2.8-2.8 1.3-2.3-.9-2L0 15.8V12l2.7-.6.9-2-1.3-2.3 2.8-2.9 2.3 1.3 2-.9Z"
+          transform="translate(2 .4) scale(.84)"
+        />
+        <circle cx="12" cy="12" r="3.5" />
+      </svg>
+    </button>
+  </nav>
 </header>
 <div aria-live="polite">
+  @if (deletionMessage() && !deleting() && !auth.connected()) {
+    <p>{{ deletionMessage() }}</p>
+  }
   @if (auth.status()) {
     <p>{{ auth.status() }}</p>
   }
@@ -219,6 +233,17 @@
   }
   <app-spotify-attribution [playlist]="selectedPlaylist()" [track]="attributedTrack()" />
 }
+
+<app-settings
+  #settings
+  [connected]="auth.connected()"
+  [username]="username()"
+  [deleting]="deleting()"
+  [message]="deletionMessage()"
+  (signOut)="logout()"
+  (remove)="deleteLocalData()"
+  (showLog)="copyStatus.set(''); diagnostics.showModal()"
+/>
 
 <dialog #diagnostics aria-label="Connection log" class="diagnostics">
   <strong>Connection log</strong>

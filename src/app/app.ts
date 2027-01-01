@@ -11,6 +11,7 @@ import {
 } from '@angular/core';
 
 import { planMove, sameOrder } from './playlist-move';
+import { Settings } from './settings';
 import { SpotifyAttribution } from './spotify-attribution';
 import { DatePipe } from '@angular/common';
 import { SpotifyAuthService } from './spotify-auth.service';
@@ -49,7 +50,7 @@ interface Recovery {
 @Component({
   selector: 'app-root',
   standalone: true,
-  imports: [DatePipe, SpotifyAttribution],
+  imports: [DatePipe, SpotifyAttribution, Settings],
   templateUrl: './app.html',
   styleUrl: './app.css',
 })
@@ -90,13 +91,15 @@ export class App {
     try {
       const { account, username, userId } = await this.api.getProfile();
       if (this.destroyed || !this.auth.connected()) return;
+      if (!account) throw new Error('Missing Spotify account');
+      sessionStorage.setItem('spotify-account', account);
       this.userId.set(userId);
       this.username.set(username);
       const history = await ListeningHistory.open(account);
       if (this.destroyed || !this.auth.connected()) history.close();
       else this.history.set(history);
     } catch {
-      this.historyError.set('Local history unavailable.');
+      if (this.auth.connected()) this.historyError.set('Local history unavailable.');
     }
   }
 
@@ -905,6 +908,7 @@ export class App {
     playing: boolean,
     position: number | null,
   ) {
+    if (!this.auth.connected() || this.deleting()) return;
     const attempt = this.autoplayAttempt;
     if (attempt && item) {
       const uri = this.tracks()[attempt.index]?.uri;
@@ -941,7 +945,7 @@ export class App {
       (sourceUri && sourceUri === item.album?.uri ? item.album?.name : undefined);
     await this.historyReady;
     const history = this.history();
-    if (!history || !this.auth.connected()) return;
+    if (!history || !this.auth.connected() || this.deleting()) return;
     try {
       await history.observe({
         track: {
@@ -990,7 +994,7 @@ export class App {
 
   async refreshPlayback(awaySince?: number) {
     const afterAbsence = awaySince !== undefined;
-    if (!this.auth.connected()) return;
+    if (!this.auth.connected() || this.deleting()) return;
     // A request suspended with the page predates the wake. Its response
     // must neither displace the wake check nor release the new poll's lock.
     if (this.refreshingPlayback()) {
@@ -1138,22 +1142,77 @@ export class App {
     }
   }
 
+  readonly settings = viewChild(Settings);
+  readonly deleting = signal(false);
+  readonly deletionMessage = signal('');
+
+  async deleteLocalData() {
+    if (this.deleting() || !this.auth.connected()) return;
+    this.deleting.set(true);
+    this.deletionMessage.set('');
+    try {
+      // Never guess the account from a display name or delete all databases.
+      if (!sessionStorage.getItem('spotify-account')) await this.historyReady;
+      const account = sessionStorage.getItem('spotify-account');
+      if (!account || !this.auth.connected()) {
+        this.deletionMessage.set('Cannot identify the Spotify account. Reconnect and try again.');
+        return;
+      }
+      this.endSession();
+      let logCleared = true;
+      try {
+        this.log.stopAndClear();
+      } catch {
+        logCleared = false;
+      }
+      await ListeningHistory.deleteAccount(account, () => {
+        this.deletionMessage.set('Close other SpotiSqz tabs to finish deleting history.');
+      });
+      this.deletionMessage.set(
+        logCleared
+          ? 'Local data deleted. To revoke Spotify access, see Settings.'
+          : 'History deleted. The shared log could not be cleared. Clear it under Settings → Log.',
+      );
+    } catch {
+      this.deletionMessage.set('Deletion incomplete. Sign in with the same account and retry.');
+    } finally {
+      this.deleting.set(false);
+      if (!this.auth.connected()) this.settings()?.close();
+    }
+  }
+
   logout() {
     if (!window.confirm('Log out of SpotiSqz? This will disconnect the browser player.')) return;
+    this.endSession();
+    this.settings()?.close();
+  }
+
+  private endSession() {
+    // Invalidate pending playlist reads and playback polls before clearing state.
+    this.playlistRevision++;
+    this.pollSequence++;
+    this.refreshingPlayback.set(false);
+    this.releasePlayer();
+    this.auth.logout();
+    try {
+      if (navigator.mediaSession) navigator.mediaSession.metadata = null;
+    } catch {
+      // Platform media controls must not prevent local storage cleanup.
+    }
     this.userId.set(undefined);
     this.freshStart.set(null);
     this.username.set('');
     this.lastBrowserTrack = this.resumeAfterReload = undefined;
-    this.auth.logout();
     this.current.set(null);
     this.history()?.close();
     this.history.set(null);
+    this.historyReady = undefined;
     this.historyView.set(false);
     this.historyError.set('');
-    this.releasePlayer();
     this.clearSelection();
     this.playlists.set([]);
     this.playlistFailed.set(false);
+    this.copyStatus.set('');
     this.browserPlayerStatus.set('');
   }
 

@@ -217,14 +217,11 @@ p {
   }
 }
 
-.log-button {
-  flex: none;
-  min-height: 44px;
-  margin: 0;
-  background: transparent;
-  border: none;
+.privacy {
+  font-size: 14px;
   color: #174e77;
-  text-decoration: underline;
+  text-align: center;
+  margin-inline: auto;
 }
 
 .diagnostics {

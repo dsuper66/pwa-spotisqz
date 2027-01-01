@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>SpotiSqz privacy policy</title>
+    <style>
+      body {
+        margin: 2rem auto;
+        padding: 0 1rem;
+        max-width: 66ch;
+        font:
+          1rem/1.55 system-ui,
+          sans-serif;
+        color: #17212b;
+        background: white;
+      }
+      h1,
+      h2 {
+        line-height: 1.2;
+      }
+      h2 {
+        font-size: 1.2rem;
+        margin-top: 1.6rem;
+      }
+      a {
+        color: #174e77;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>SpotiSqz privacy policy</h1>
+      <p>Updated 1 January 2027</p>
+      <p>
+        SpotiSqz is a browser player for your Spotify account. If you connect, it automatically
+        records observed listening activity in this browser. Anyone with access to your open session
+        can see it.
+      </p>
+
+      <h2>What SpotiSqz accesses</h2>
+      <p>
+        You sign in with Spotify. SpotiSqz uses Spotify account identifiers and your display name to
+        show your profile, check playlist ownership and separate local histories. It requests access
+        to email and private profile information for Spotify playback. The app does not use your
+        email to contact you or save it in history.
+      </p>
+      <p>
+        SpotiSqz reads your playlists, including private and collaborative ones, and their items. It
+        requests permission to edit public and private playlists so it can send moves you confirm to
+        Spotify. These changes affect the actual playlist.
+      </p>
+      <p>
+        The player uses playback status, device identifiers and track information to play music,
+        update the grid and recover a disconnected player. It listens for player events and normally
+        checks Spotify every two seconds while visible. This can record playback on another Spotify
+        device, even when you did not start it here. Background suspension can leave gaps.
+      </p>
+
+      <h2>What stays in this browser</h2>
+      <ul>
+        <li>
+          <strong>Session storage</strong> holds temporary sign-in values, access and refresh
+          tokens, permissions, account ID, selected playlist and recovery details such as the track,
+          position and view. These can survive reloads. Logging out clears this app’s session values
+          in this tab.
+        </li>
+        <li>
+          <strong>Listening history</strong> is stored per Spotify account in IndexedDB. It includes
+          local dates and times, play counts, track identifiers and links, artist and album details,
+          artwork references, source playlist or album when known, and playback progress and queue
+          information. It survives logout and restarts. There is no automatic expiry. It remains
+          until deleted or browser storage is cleared or evicted.
+        </li>
+        <li>
+          <strong>Connection log</strong> keeps the latest 120 timestamped events in local storage,
+          shared across accounts in this browser. These include connection, playback and network
+          status and response codes. It survives logout. You can clear it in Settings under Log.
+          Copy puts the log on your clipboard. Deleting app data cannot erase copies you have made.
+        </li>
+      </ul>
+
+      <h2>Who receives data</h2>
+      <p>
+        Cloudflare Pages serves the published site, including the sign-in callback. Hosting requests
+        can include your IP address, browser information and the requested URL, including temporary
+        Spotify authorization parameters on return from login. Hosting log settings and retention
+        have not been verified.
+      </p>
+      <p>
+        SpotiSqz contacts Spotify for authorization, token renewal and API requests at
+        accounts.spotify.com and api.spotify.com. It loads Spotify’s Web Playback SDK from
+        sdk.scdn.co. Spotify handles streaming and may use additional services. External content
+        links open open.spotify.com. See
+        <a href="https://www.spotify.com/legal/privacy-policy/">Spotify’s privacy policy</a>.
+      </p>
+      <p>
+        Playing a history collection sends the requested track identifiers in order to Spotify.
+        SpotiSqz has no separate history sync server or app analytics integration. The site does not
+        upload the local history database or diagnostic log.
+      </p>
+
+      <h2>Logging out, deleting data and removing access</h2>
+      <p>
+        <strong>Log out</strong> ends this app’s session and disconnects its browser player. It
+        keeps listening history and the connection log.
+      </p>
+      <p>
+        While connected to the relevant account, choose
+        <strong>Settings → Disconnect and delete local data… → Delete</strong>. This also removes
+        that account’s local history and saved playback state and clears the shared connection log.
+        Other accounts’ histories and Spotify playlists are unchanged. Close other open sessions and
+        repeat on each browser or device where you used the app. This does not erase Spotify’s own
+        records or browser-managed caches.
+      </p>
+      <p>
+        Deleting local data does not revoke Spotify authorization. To revoke it, sign in to
+        <a href="https://www.spotify.com/account/apps/">Spotify’s Apps page</a>, find SpotiSqz and
+        select <strong>Remove Access</strong>. Removing access at Spotify does not clear this
+        browser’s history. Delete local data first.
+      </p>
+
+      <h2>Contact</h2>
+      <p>A public privacy contact address has not yet been supplied.</p>
+    </main>
+  </body>
+</html>

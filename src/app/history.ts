@@ -89,6 +89,14 @@ export class ListeningHistory {
 
   private constructor(private db: IDBDatabase) {}
 
+  static async deleteAccount(account: string, blocked: () => void) {
+    if (!account) throw new Error('Missing Spotify account');
+    // Deletion waits for active transactions and all open connections to close.
+    const deletion = indexedDB.deleteDatabase('spotisqz-history-' + account);
+    deletion.onblocked = blocked;
+    await request(deletion);
+  }
+
   static async open(account: string) {
     if (!account) throw new Error('Missing Spotify account');
     const opening = indexedDB.open('spotisqz-history-' + account, 1);

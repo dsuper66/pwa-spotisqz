@@ -8,6 +8,14 @@ export class ConnectionLog {
   readonly lines = signal(this.restore());
   readonly display = computed(() => [...this.lines()].reverse().join('\n'));
   private lastPoll = '';
+  private stopped = false;
+
+  // A new sign-in loads a new app instance. Ignore late callbacks in this one.
+  stopAndClear() {
+    this.stopped = true;
+    this.clear();
+    if (localStorage.getItem(storageKey) !== null) throw new Error('Log was not cleared');
+  }
 
   private restore(): string[] {
     try {
@@ -22,6 +30,7 @@ export class ConnectionLog {
   // Only pass diagnostic labels and status codes. Never log URLs, SDK payloads,
   // exception messages, account details or credentials.
   record(event: string) {
+    if (this.stopped) return;
     const now = new Date();
     const stamp = now.toLocaleString(undefined, { hour12: false });
     this.lines.update((lines) => [...lines, stamp + '  ' + event].slice(-limit));

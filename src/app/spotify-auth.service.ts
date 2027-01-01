@@ -26,6 +26,7 @@ export class SpotifyAuthService {
     this.connected.set(false);
     this.status.set('');
     for (const key of [
+      'account',
       'scopes',
       'access-token',
       'expiry',
@@ -137,11 +138,18 @@ export class SpotifyAuthService {
 
   async request(url: string, init: RequestInit = {}) {
     const send = async (token: string) => {
+      if (this.loggedOut) throw new Error('Signed out');
       const headers = new Headers(init.headers);
       headers.set('Authorization', 'Bearer ' + token);
       const poll = url.endsWith('/me/player');
       try {
-        const response = await fetch(url, { signal: AbortSignal.timeout(20000), ...init, headers });
+        const response = await fetch(url, {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(20000),
+          ...init,
+          headers,
+        });
+        if (this.loggedOut) throw new Error('Signed out');
         if (!response.ok) {
           if (poll) this.log.poll('HTTP ' + response.status);
           else this.log.record('Spotify API HTTP ' + response.status);
@@ -246,6 +254,7 @@ export class SpotifyAuthService {
         }),
       );
       sessionStorage.removeItem('spotify-refresh');
+      sessionStorage.removeItem('spotify-account');
       this.saveTokens({ ...tokens, scope: tokens.scope ?? '' });
     } catch (error) {
       this.status.set(`Connection failed: ${String(error)}`);
