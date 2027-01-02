@@ -616,7 +616,7 @@ it('recovers on wake, leaves a healthy player alone and bounds repeated connecti
 it('preserves bounded diagnostics across reloads without copying token or API details', async () => {
   const { ConnectionLog } = await import('./connection-log');
   const log = TestBed.inject(ConnectionLog);
-  for (let i = 0; i < 130; i++) log.record('event ' + i);
+  for (let i = 0; i < log.limit + 10; i++) log.record('event ' + i);
   log.poll('browser device');
   log.poll('browser device');
   sessionStorage.setItem('spotify-access-token', 'secret-access');
@@ -632,7 +632,7 @@ it('preserves bounded diagnostics across reloads without copying token or API de
     TestBed.inject(SpotifyAuthService).request('https://example.org/secret-path'),
   ).rejects.toThrow();
   const restored = new ConnectionLog();
-  expect(restored.lines()).toHaveLength(120);
+  expect(restored.lines()).toHaveLength(1000);
   expect(restored.display()).toContain('HTTP 401');
   expect(restored.display()).toContain('Token refresh failed');
   expect(restored.display().match(/browser device/g)).toHaveLength(1);

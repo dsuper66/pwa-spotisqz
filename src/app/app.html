@@ -243,6 +243,10 @@
   [username]="username()"
   [deleting]="deleting()"
   [message]="deletionMessage()"
+  [refreshing]="refreshingPlaylists()"
+  [canRefresh]="canRefreshPlaylists()"
+  [refreshMessage]="refreshMessage()"
+  (refresh)="refreshPlaylists()"
   (signOut)="logout()"
   (remove)="deleteLocalData()"
   (showLog)="copyStatus.set(''); diagnostics.showModal()"
@@ -250,7 +254,7 @@
 
 <dialog #diagnostics aria-label="Connection log" class="diagnostics">
   <strong>Connection log</strong>
-  <p>Latest 120 events on this device. Newest first.</p>
+  <p>Latest {{ log.limit }} events on this device. Newest first.</p>
   <!-- Keep small log text outside a form field to avoid iPhone focus zoom. -->
   <pre #events tabindex="0" role="region" aria-label="Connection events">{{ log.display() }}</pre>
   <div>

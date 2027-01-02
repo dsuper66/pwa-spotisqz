@@ -1,10 +1,11 @@
 import { Injectable, computed, signal } from '@angular/core';
 
 const storageKey = 'spotisqz-connection-log';
-const limit = 120;
+const limit = 1000;
 
 @Injectable({ providedIn: 'root' })
 export class ConnectionLog {
+  readonly limit = limit;
   readonly lines = signal(this.restore());
   readonly display = computed(() => [...this.lines()].reverse().join('\n'));
   private lastPoll = '';

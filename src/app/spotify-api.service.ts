@@ -1,5 +1,23 @@
 import { Injectable, inject } from '@angular/core';
+import { ConnectionLog } from './connection-log';
 import { SpotifyAuthService } from './spotify-auth.service';
+
+export class PlaylistReadError extends Error {
+  readonly status: number;
+  readonly retrySeconds: number;
+
+  constructor(resource: string, response: Response) {
+    const delay = Number(response.headers?.get('Retry-After'));
+    const seconds = Number.isFinite(delay) && delay > 0 ? Math.ceil(delay) : 30;
+    super(
+      response.status === 429
+        ? `Spotify rate limit reached. Try again in ${seconds} seconds.`
+        : `${resource} request failed (${response.status})`,
+    );
+    this.status = response.status;
+    this.retrySeconds = response.status === 429 ? seconds : 0;
+  }
+}
 
 // The playlist properties our interface currently needs.
 // Spotify returns more properties, but we don't need to declare them all.
@@ -18,7 +36,18 @@ export interface SpotifyPlaylist {
 
 // Spotify returns playlists one page at a time.
 // "next" is the URL of the following page, or null for the last page.
+export class IncompletePlaylists extends Error {
+  constructor(
+    readonly available: SpotifyPlaylist[],
+    details: string,
+  ) {
+    super('Playlist results may be incomplete. ' + details);
+  }
+}
+
 interface PlaylistPage {
+  offset?: number;
+  total?: number;
   items: (SpotifyPlaylist | null)[];
   next: string | null;
 }
@@ -42,6 +71,7 @@ export interface SpotifyItem {
 
 // Each playlist entry wraps its track or episode in an object.
 interface PlaylistEntry {
+  added_at?: string | null;
   item?: SpotifyItem | null;
 
   // Older API responses use "track" instead of "item".
@@ -50,12 +80,14 @@ interface PlaylistEntry {
 
 // One page of playlist entries.
 interface PlaylistItemsPage {
+  total?: number;
   items: (PlaylistEntry | null)[];
   next: string | null;
 }
 
 // One square in our track grid.
 export interface SpotifyTrack {
+  addedAt?: string;
   external_urls?: { spotify?: string };
   // Absolute Spotify index, including unavailable items on earlier pages.
   position?: number;
@@ -91,42 +123,61 @@ export class SpotifyApiService {
     };
   }
 
-  // Return a Promise because retrieving playlists takes time.
-  // The Promise eventually supplies the complete playlist array.
+  private log = inject(ConnectionLog);
+
   async getPlaylists(): Promise<SpotifyPlaylist[]> {
-    const playlists: SpotifyPlaylist[] = [];
+    const limit = 50;
+    const unique = new Map<string, SpotifyPlaylist>();
+    const positions = new Map<string, number>();
+    let expected: number | undefined;
+    let received = 0;
+    let duplicates = 0;
+    let missing = 0;
+    let pages = 0;
+    const visited = new Set<string>();
+    let url: string | null = 'https://api.spotify.com/v1/me/playlists?limit=' + limit;
 
-    // Start by requesting up to 50 playlists from the current account.
-    let url: string | null = 'https://api.spotify.com/v1/me/playlists?limit=50';
-
-    // Continue until Spotify returns no next-page URL.
-    while (url) {
-      // Make a background HTTP request directly from the browser.
-      // The Bearer token proves that the user authorised our app.
+    while (url && !visited.has(url)) {
+      visited.add(url);
       const response = await this.auth.request(url);
-
-      // HTTP errors don't automatically cause fetch() to throw.
-      // Check the status ourselves and report failures to the caller.
-      if (!response.ok) {
-        throw new Error(`Playlist request failed (${response.status})`);
-      }
-
-      // Convert the JSON response into a JavaScript object.
+      if (!response.ok) throw new PlaylistReadError('Playlist', response);
       const page: PlaylistPage = await response.json();
-
-      // Ignore any null entries returned by Spotify.
-      const validPlaylists = page.items.filter((item): item is SpotifyPlaylist => item !== null);
-
-      // Append this page's playlists to the accumulated array.
-      // "..." passes each array element individually to push().
-      playlists.push(...validPlaylists);
-
-      // Follow Spotify's next-page URL on the next iteration.
-      // If it is null, the loop ends.
+      expected ??= page.total;
+      for (const list of page.items) {
+        received++;
+        if (!list?.id) missing++;
+        else if (unique.has(list.id)) {
+          duplicates++;
+          if (duplicates <= 5)
+            this.log.record(
+              `Playlist duplicate · limit ${limit} · rows ${positions.get(list.id)} and ${received}`,
+            );
+        } else {
+          unique.set(list.id, list);
+          positions.set(list.id, received);
+        }
+      }
+      // Numeric diagnostics only. Never record page URLs, names or account IDs.
+      this.log.record(
+        `Playlist page ${++pages} · limit ${limit} · offset ${page.offset ?? '?'} · rows ${page.items.length} · total ${page.total ?? '?'} · next ${page.next ? 'yes' : 'no'}`,
+      );
       url = page.next;
     }
 
-    return playlists;
+    const available = [...unique.values()];
+    const details = [
+      `Spotify reported ${expected ?? 'an unknown total'}, returned ${received} entries (${unique.size} unique).`,
+      duplicates ? `Repeated IDs: ${duplicates}.` : '',
+      missing ? `Missing entries: ${missing}.` : '',
+      url ? 'Repeated page link.' : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    this.log.record(`Playlists · ${pages} pages · ${details}`);
+    // Spotify counts entries, including repeated IDs. The grid uses one tile per ID.
+    if (url || (expected != null && received !== expected) || missing)
+      throw new IncompletePlaylists(available, details);
+    return available;
   }
 
   async createPrivatePlaylist(name: string): Promise<SpotifyPlaylist> {
@@ -140,7 +191,9 @@ export class SpotifyApiService {
     if (!response.ok) throw new Error(`Could not create playlist (${response.status}).`);
     const list: SpotifyPlaylist = await response.json();
     if (!list?.id || list.public !== false)
-      throw new Error('Spotify did not confirm a private playlist. Check your playlists before retrying.');
+      throw new Error(
+        'Spotify did not confirm a private playlist. Check your playlists before retrying.',
+      );
     return list;
   }
 
@@ -194,6 +247,7 @@ export class SpotifyApiService {
   async getPlaylistTracks(playlistId: string, slots?: (string | null)[]): Promise<SpotifyTrack[]> {
     const tracks: SpotifyTrack[] = [];
 
+    let expected: number | undefined;
     let position = 0;
     let url: string | null =
       `https://api.spotify.com/v1/playlists/${encodeURIComponent(playlistId)}/items?limit=50&market=from_token`;
@@ -203,10 +257,11 @@ export class SpotifyApiService {
       const response = await this.auth.request(url, { cache: 'no-store' });
 
       if (!response.ok) {
-        throw new Error(`Track request failed (${response.status})`);
+        throw new PlaylistReadError('Track', response);
       }
 
       const page: PlaylistItemsPage = await response.json();
+      expected ??= page.total;
 
       for (const entry of page.items) {
         const index = position++;
@@ -221,6 +276,7 @@ export class SpotifyApiService {
 
         tracks.push({
           position: index,
+          addedAt: entry?.added_at ?? undefined,
           originalUri: item.linked_from?.uri ?? undefined,
           external_urls: item.external_urls,
           name: item.name,
@@ -235,6 +291,9 @@ export class SpotifyApiService {
       url = page.next;
     }
 
+    // Compare raw slots, including hidden or unavailable entries.
+    if (expected != null && position !== expected)
+      throw new Error('Spotify returned an incomplete track list. Please refresh again.');
     return tracks;
   }
 

@@ -10,6 +10,7 @@ import {
   viewChild,
 } from '@angular/core';
 
+import { refreshedIndex } from './playlist-refresh';
 import { planMove, sameOrder } from './playlist-move';
 import { Settings } from './settings';
 import { SpotifyAttribution } from './spotify-attribution';
@@ -17,6 +18,8 @@ import { DatePipe } from '@angular/common';
 import { SpotifyAuthService } from './spotify-auth.service';
 
 import {
+  IncompletePlaylists,
+  PlaylistReadError,
   SpotifyApiService,
   SpotifyPlaylist,
   SpotifyTrack,
@@ -445,6 +448,7 @@ export class App {
     // Stop the timer when Angular destroys this component.
     inject(DestroyRef).onDestroy(() => {
       this.destroyed = true;
+      window.clearTimeout(this.feedbackTimer);
       document.removeEventListener('visibilitychange', wake);
       window.removeEventListener('pageshow', wake);
       window.removeEventListener('online', wake);
@@ -616,6 +620,166 @@ export class App {
     );
   }
 
+  refreshingPlaylists = signal(false);
+  refreshMessage = signal('');
+  private rateLimited = signal(false);
+  private feedbackTimer?: number;
+  canRefreshPlaylists = computed(
+    () =>
+      this.auth.connected() &&
+      !this.deleting() &&
+      !this.refreshingPlaylists() &&
+      !this.rateLimited() &&
+      !this.restoringDisplay() &&
+      this.loadingTracks() === null &&
+      !this.editBusy() &&
+      !this.savingMove() &&
+      this.editIndex() === null &&
+      this.moveSource() === null &&
+      !this.startingPlayback() &&
+      !this.toggling(),
+  );
+
+  private pauseRefresh(seconds: number) {
+    this.rateLimited.set(true);
+    this.feedbackTimer = window.setTimeout(() => this.clearRefreshFeedback(), seconds * 1000);
+  }
+
+  private clearRefreshFeedback() {
+    window.clearTimeout(this.feedbackTimer);
+    this.rateLimited.set(false);
+    this.refreshMessage.set('');
+  }
+
+  private refreshTracks(list: SpotifyPlaylist, tracks: SpotifyTrack[]) {
+    const previous = this.tracks();
+    const snapshot = this.selectedPlaylist()?.snapshot_id;
+    const locate = (index: number | null) =>
+      refreshedIndex(previous, tracks, index, !!snapshot && snapshot === list.snapshot_id);
+    this.selectedIndex.set(locate(this.selectedIndex()));
+    this.playingIndex.set(locate(this.playingIndex()));
+    this.recoveredIndex.set(locate(this.recoveredIndex()));
+    if (this.pendingPlay) {
+      const index = locate(this.pendingPlay.index);
+      this.pendingPlay = index === null ? undefined : { ...this.pendingPlay, index };
+    }
+    if (this.autoplayAttempt) {
+      const index = locate(this.autoplayAttempt.index);
+      this.autoplayAttempt = index === null ? undefined : { ...this.autoplayAttempt, index };
+    }
+
+    // An earlier edit may have armed Play with a specific absolute position.
+    const fresh = this.freshStart();
+    if (fresh && fresh !== 'choose' && fresh.context === list.uri) {
+      const index = locate(
+        previous.findIndex((t) => t.position === fresh.position && t.uri === fresh.uri),
+      );
+      const target = tracks[index ?? -1];
+      this.freshStart.set(
+        target?.uri && target.position !== undefined
+          ? { context: list.uri, uri: target.uri, position: target.position }
+          : 'choose',
+      );
+    }
+    this.selectedPlaylist.set(list);
+    this.tracks.set(tracks);
+    this.playlistStatus.set(tracks.length ? '' : 'No playable tracks.');
+    // Use the latest SDK observation immediately. Normal polling continues.
+    const now = this.current();
+    if (now)
+      this.applyPlayback(
+        this.currentSource()?.uri ?? now.context,
+        now.item.uri,
+        now.item.linked_from?.uri ?? undefined,
+      );
+  }
+
+  // Never replace a complete overview with a suspect result. At startup
+  // there may be no previous overview, so keep the usable rows accessible.
+  private showIncompletePlaylists(error: IncompletePlaylists) {
+    if (this.playlists().length) return error.message + ' Keeping the previous list.';
+    this.setPlaylists(error.available);
+    return error.message + ' Showing ' + error.available.length + ' available playlists.';
+  }
+
+  async refreshPlaylists() {
+    if (!this.canRefreshPlaylists()) return;
+    const revision = ++this.playlistRevision;
+    const account = sessionStorage.getItem('spotify-account');
+    const active = () =>
+      revision === this.playlistRevision &&
+      !this.destroyed &&
+      !this.deleting() &&
+      this.auth.connected() &&
+      account === sessionStorage.getItem('spotify-account');
+    const open = this.selectedPlaylist();
+    this.clearRefreshFeedback();
+    this.refreshingPlaylists.set(true);
+    let lists: SpotifyPlaylist[] | undefined;
+    try {
+      // Each reader returns only complete pages. Stage both reads before
+      // publishing changes, since the account can change during either one.
+      lists = await this.api.getPlaylists();
+      if (!active()) return;
+      const updated = open && lists.find((list) => list.id === open.id);
+      const tracks = updated ? await this.api.getPlaylistTracks(updated.id) : null;
+      if (!active()) return;
+      this.setPlaylists(lists);
+      this.playlistFailed.set(false);
+      if (open && !updated) {
+        this.unavailablePlaylist(open);
+        return;
+      }
+      // Other playlists have no track cache. Opening one always reads it.
+      if (updated && tracks) this.refreshTracks(updated, tracks);
+      else if (!this.historyView())
+        this.playlistStatus.set(lists.length ? '' : 'No playlists found.');
+      this.refreshMessage.set('Playlists refreshed.');
+      this.feedbackTimer = window.setTimeout(() => this.clearRefreshFeedback(), 3500);
+    } catch (error) {
+      if (!active()) return;
+      if (error instanceof PlaylistReadError && error.retrySeconds) {
+        this.pauseRefresh(error.retrySeconds);
+      }
+      if (error instanceof IncompletePlaylists) {
+        const message = this.showIncompletePlaylists(error);
+        this.refreshMessage.set(message);
+        if (!open && !this.historyView()) this.playlistStatus.set(message);
+        return;
+      }
+      if (lists && open) {
+        this.setPlaylists(lists);
+        this.playlistFailed.set(false);
+        if (error instanceof PlaylistReadError && [403, 404].includes(error.status)) {
+          this.unavailablePlaylist(open);
+          return;
+        }
+        // Keep the old snapshot with the old grid so edits must verify its order.
+        const updated = this.playlists().find((list) => list.id === open.id);
+        if (updated) this.selectedPlaylist.set({ ...updated, snapshot_id: open.snapshot_id });
+      }
+      const detail = error instanceof Error ? error.message : String(error);
+      this.refreshMessage.set(
+        (lists
+          ? 'Playlists refreshed. Couldn’t update tracks in “' +
+            open?.name +
+            '”. Keeping previous tracks. '
+          : 'Could not refresh playlists. ') + detail,
+      );
+    } finally {
+      this.refreshingPlaylists.set(false);
+    }
+  }
+
+  private unavailablePlaylist(open: SpotifyPlaylist) {
+    this.clearSelection();
+    const fresh = this.freshStart();
+    if (fresh && fresh !== 'choose' && fresh.context === open.uri) this.freshStart.set('choose');
+    const message = '“' + open.name + '” is no longer available. Showing all playlists.';
+    this.playlistStatus.set(message);
+    this.refreshMessage.set(message);
+  }
+
   async loadPlaylists(): Promise<void> {
     const revision = ++this.playlistRevision;
     this.playlistFailed.set(false);
@@ -630,6 +794,11 @@ export class App {
       this.playlistStatus.set(playlists.length ? '' : 'No playlists found.');
     } catch (error) {
       if (revision !== this.playlistRevision || !this.auth.connected()) return;
+      if (error instanceof IncompletePlaylists) {
+        this.playlistStatus.set(this.showIncompletePlaylists(error));
+        this.playlistFailed.set(!this.playlists().length);
+        return;
+      }
       this.playlistFailed.set(true);
       this.playlistStatus.set(String(error));
     }
@@ -743,7 +912,13 @@ export class App {
   );
 
   openEdit() {
-    if (this.editBusy() || this.savingMove() || this.editIndex() !== null || !this.editTrack())
+    if (
+      this.refreshingPlaylists() ||
+      this.editBusy() ||
+      this.savingMove() ||
+      this.editIndex() !== null ||
+      !this.editTrack()
+    )
       return;
     // Playback can advance while the menu is open. Pin the chosen occurrence.
     this.editIndex.set(this.moveIndex());
@@ -835,6 +1010,7 @@ export class App {
     const index = this.editIndex();
     const track = this.editTrack();
     if (
+      this.refreshingPlaylists() ||
       this.editBusy() ||
       this.savingMove() ||
       index === null ||
@@ -991,7 +1167,8 @@ export class App {
       !!this.browserDeviceId() &&
       !this.startingPlayback() &&
       !this.toggling() &&
-      !this.savingMove(),
+      !this.savingMove() &&
+      !this.refreshingPlaylists(),
   );
 
   // A paused SDK queue still refers to the old order, even after navigating Home.
@@ -1479,6 +1656,7 @@ export class App {
   }
 
   private endSession() {
+    this.clearRefreshFeedback();
     // Invalidate pending playlist reads and playback polls before clearing state.
     this.playlistRevision++;
     this.pollSequence++;

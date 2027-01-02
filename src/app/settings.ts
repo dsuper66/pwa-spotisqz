@@ -25,8 +25,18 @@ import { version } from '../../package.json';
           <button class="danger" (click)="remove.emit()">Delete</button>
         </div>
       } @else {
-        <button class="back" (click)="close()">Back</button>
+        <button class="back" [disabled]="refreshing()" (click)="close()">Back</button>
         <h2 id="settings-heading">Settings</h2>
+        @if (connected()) {
+          <button [disabled]="!canRefresh()" (click)="refresh.emit()">Refresh playlists</button>
+          <div role="status">
+            @if (refreshing()) {
+              <p>Refreshing playlists…</p>
+            } @else if (refreshMessage()) {
+              <p>{{ refreshMessage() }}</p>
+            }
+          </div>
+        }
         <button (click)="showLog.emit()">Log</button>
         <a href="/privacy.html" (click)="openPrivacy($event)">Privacy policy</a>
         @if (connected()) {
@@ -129,6 +139,10 @@ export class Settings {
   username = input.required<string>();
   deleting = input.required<boolean>();
   message = input.required<string>();
+  refreshing = input(false);
+  canRefresh = input(false);
+  refreshMessage = input('');
+  refresh = output<void>();
   signOut = output<void>();
   remove = output<void>();
   showLog = output<void>();
@@ -155,7 +169,7 @@ export class Settings {
   }
 
   cancel(event: Event) {
-    if (this.deleting() || this.confirming()) {
+    if (this.deleting() || this.confirming() || this.refreshing()) {
       event.preventDefault();
       this.confirming.set(false);
     }

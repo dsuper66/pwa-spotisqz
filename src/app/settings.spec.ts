@@ -242,3 +242,307 @@ it.each([false, true])(
     expect(disconnect).not.toHaveBeenCalled();
   },
 );
+
+const list = {
+  id: 'list',
+  name: 'Old',
+  uri: 'spotify:playlist:list',
+  snapshot_id: 'old',
+  collaborative: true,
+};
+const renamed = {
+  ...list,
+  name: 'Mix 10',
+  collaborative: false,
+  snapshot_id: 'new',
+  items: { total: 4 },
+};
+const other = { id: 'other', name: 'Mix 2', uri: 'spotify:playlist:other' };
+const page = (items: unknown[], next: string | null = null) => Response.json({ items, next });
+
+it('refreshes every list page and only the open tracks, preserving the grid and player', async () => {
+  const { app, fixture, root, panel, open, click, pause, disconnect } = await setup();
+  app.playlists.set([list, { ...other, id: 'deleted' }]);
+  app.selectedPlaylist.set(list);
+  const b = { name: 'B', uri: 'spotify:track:B' };
+  app.tracks.set([
+    { ...play, position: 0, addedAt: 'first' },
+    b,
+    { ...play, position: 2, addedAt: 'second' },
+  ]);
+  app.selectedIndex.set(2);
+  app.playingIndex.set(1);
+  app.browserPlaying.set(true);
+  app.gridSize.set({ width: 375, height: 500 });
+  fixture.detectChanges();
+  const grid = root.querySelector<HTMLElement>('.track-grid')!;
+  const layout = grid.style.cssText;
+  grid.scrollTop = 175;
+  const request = vi
+    .spyOn(app.auth, 'request')
+    .mockResolvedValueOnce(page([renamed], 'more-lists'))
+    .mockResolvedValueOnce(page([other]))
+    .mockResolvedValueOnce(
+      page([{ item: play, added_at: 'second' }, { item: null }], 'more-tracks'),
+    )
+    .mockResolvedValueOnce(
+      page([{ item: { name: 'New', uri: 'spotify:track:new' } }, { item: b }]),
+    );
+  open();
+  click('Refresh playlists');
+  expect(panel.textContent).toContain('Refreshing playlists…');
+  click('Refresh playlists');
+  await vi.waitFor(() => expect(app.refreshingPlaylists()).toBe(false));
+  fixture.detectChanges();
+  expect(panel.open).toBe(true);
+  expect(panel.textContent).toContain('Playlists refreshed.');
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    expect.stringContaining('/me/playlists?'),
+    'more-lists',
+    expect.stringContaining('/playlists/list/items?'),
+    'more-tracks',
+  ]);
+  click('Back');
+  expect(app.playlists()).toEqual([other, renamed]);
+  expect(app.selectedPlaylist()).toEqual(renamed);
+  expect(app.editable()).toBe(false);
+  expect(app.tracks().map((t) => t.name)).toEqual(['A', 'New', 'B']);
+  expect(app.tracks()[2].position).toBe(3);
+  expect(app.selectedIndex()).toBe(0);
+  expect(app.playingIndex()).toBe(2);
+  expect(root.querySelector('.track-grid')).toBe(grid);
+  expect(grid.scrollTop).toBe(175);
+  expect(grid.style.cssText).toBe(layout);
+  expect(app.browserPlaying()).toBe(true);
+  expect(pause).not.toHaveBeenCalled();
+  expect(disconnect).not.toHaveBeenCalled();
+});
+
+it.each(['missing', 'ambiguous', 'replaced'])(
+  'clears a %s occurrence instead of selecting another track',
+  async (reason) => {
+    const { app } = await setup();
+    app.selectedPlaylist.set(list);
+    app.tracks.set(reason === 'ambiguous' ? [play, play] : [{ ...play, addedAt: 'first' }]);
+    app.selectedIndex.set(0);
+    vi.spyOn(app.api, 'getPlaylists').mockResolvedValue([renamed]);
+    vi.spyOn(app.api, 'getPlaylistTracks').mockResolvedValue(
+      reason === 'missing' ? [] : [{ ...play, addedAt: 'second' }],
+    );
+    await app.refreshPlaylists();
+    expect(app.selectedIndex()).toBeNull();
+  },
+);
+
+it.each([0, 403, 404])(
+  'returns to the overview when the playlist disappears (%s)',
+  async (status) => {
+    const { app, open, click, root } = await setup();
+    app.selectedPlaylist.set(list);
+    app.tracks.set([play]);
+    vi.spyOn(app.api, 'getPlaylists').mockResolvedValue(status ? [other, renamed] : [other]);
+    const read = vi
+      .spyOn(app.auth, 'request')
+      .mockResolvedValue(new Response(null, { status: status || 500 }));
+    open();
+    await app.refreshPlaylists();
+    click('Back');
+    expect(read).toHaveBeenCalledTimes(status ? 1 : 0);
+    expect(app.selectedPlaylist()).toBeNull();
+    expect(app.tracks()).toEqual([]);
+    expect(sessionStorage.getItem('spotify-selected-playlist')).toBeNull();
+    expect(root.textContent).toContain('no longer available');
+    expect(app.playlists()[0]).toEqual(other);
+  },
+);
+
+it.each([false, true])('keeps History unchanged (daily %s)', async (daily) => {
+  const { app } = await setup();
+  app.showHistory();
+  const entries = await app.history()!.read(play.day);
+  if (daily) {
+    app.daily.set(entries);
+    app.tracks.set(entries);
+    app.selectedIndex.set(0);
+  }
+  vi.spyOn(app.api, 'getPlaylists').mockResolvedValue([other]);
+  const tracks = vi.spyOn(app.api, 'getPlaylistTracks');
+  await app.refreshPlaylists();
+  expect(app.historyView()).toBe(true);
+  expect(app.daily()).toBe(daily ? entries : null);
+  expect(app.selectedIndex()).toBe(daily ? 0 : null);
+  expect(await app.history()!.read(play.day)).toEqual(entries);
+  expect(tracks).not.toHaveBeenCalled();
+});
+
+it.each([false, true])(
+  'retains complete data on later-page failure (tracks %s)',
+  async (trackFailure) => {
+    const { app } = await setup();
+    app.playlists.set([list]);
+    app.selectedPlaylist.set(list);
+    app.tracks.set([play]);
+    const request = vi.spyOn(app.auth, 'request');
+    if (trackFailure) request.mockResolvedValueOnce(page([renamed]));
+    request
+      .mockResolvedValueOnce(page(trackFailure ? [{ item: play }] : [other], 'next'))
+      .mockResolvedValueOnce(new Response(null, { status: 500 }));
+    await app.refreshPlaylists();
+    expect(app.playlists()).toEqual(trackFailure ? [renamed] : [list]);
+    expect(app.selectedPlaylist()?.snapshot_id).toBe('old');
+    expect(app.tracks()).toEqual([play]);
+    expect(app.refreshMessage()).toContain(
+      trackFailure ? 'Keeping previous tracks' : 'Could not refresh playlists',
+    );
+  },
+);
+
+it('respects Retry-After without automatic retries', async () => {
+  const { app } = await setup();
+  const request = vi
+    .spyOn(app.auth, 'request')
+    .mockResolvedValue(new Response(null, { status: 429, headers: { 'Retry-After': '20' } }));
+  await app.refreshPlaylists();
+  await app.refreshPlaylists();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(app.refreshMessage()).toContain('20 seconds');
+  expect(app.canRefreshPlaylists()).toBe(false);
+});
+
+it.each(['logout', 'delete', 'switch'])(
+  'discards a late track refresh after %s',
+  async (action) => {
+    const { app } = await setup();
+    app.selectedPlaylist.set(list);
+    vi.spyOn(app.api, 'getPlaylists').mockResolvedValue([renamed]);
+    let finish!: () => void;
+    vi.spyOn(app.api, 'getPlaylistTracks').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = () => resolve([play]);
+        }),
+    );
+    const refresh = app.refreshPlaylists();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    if (action === 'logout') {
+      vi.spyOn(window, 'confirm').mockReturnValue(true);
+      app.logout();
+    }
+    if (action === 'delete') await app.deleteLocalData();
+    if (action === 'switch') sessionStorage.setItem('spotify-account', 'two');
+    finish();
+    await refresh;
+    expect(app.tracks()).toEqual([]);
+    expect(app.refreshMessage()).toBe('');
+    expect(app.playlists()).toEqual([]);
+  },
+);
+
+it('blocks refresh while disconnected or editing', async () => {
+  const { app } = await setup(false);
+  const get = vi.spyOn(app.api, 'getPlaylists');
+  await app.refreshPlaylists();
+  app.auth.connected.set(true);
+  app.moveSource.set(0);
+  await app.refreshPlaylists();
+  app.moveSource.set(null);
+  app.editBusy.set('Saving');
+  await app.refreshPlaylists();
+  expect(get).not.toHaveBeenCalled();
+});
+
+it('rejects truncated list and track responses even when Spotify returns HTTP 200', async () => {
+  const { app } = await setup();
+  app.playlists.set([list]);
+  app.selectedPlaylist.set(list);
+  app.tracks.set([play]);
+  vi.spyOn(app.auth, 'request')
+    .mockResolvedValueOnce(Response.json({ items: [other], total: 3, next: null }))
+    .mockResolvedValueOnce(page([renamed]))
+    .mockResolvedValueOnce(Response.json({ items: [], total: 4, next: null }));
+  await app.refreshPlaylists();
+  expect(app.playlists()).toEqual([list]);
+  await app.refreshPlaylists();
+  expect(app.playlists()).toEqual([renamed]);
+  expect(app.tracks()).toEqual([play]);
+  expect(app.refreshMessage()).toContain('incomplete track list');
+});
+
+it('remaps a pending post-edit Play without starting it', async () => {
+  const { app, pause, disconnect } = await setup();
+  app.selectedPlaylist.set(list);
+  app.tracks.set([{ ...play, position: 0 }]);
+  app.selectedIndex.set(0);
+  app.freshStart.set({ context: list.uri, uri: play.uri, position: 0 });
+  vi.spyOn(app.api, 'getPlaylists').mockResolvedValue([renamed]);
+  vi.spyOn(app.api, 'getPlaylistTracks').mockResolvedValue([{ ...play, position: 2 }]);
+  await app.refreshPlaylists();
+  expect(app.freshStart()).toEqual({ context: list.uri, uri: play.uri, position: 2 });
+  expect(app.selectedIndex()).toBe(0);
+  expect(pause).not.toHaveBeenCalled();
+  expect(disconnect).not.toHaveBeenCalled();
+});
+
+it('shows usable playlists on startup and logs page counts without names or IDs', async () => {
+  const { app } = await setup();
+  const entry = { ...list, id: 'secret-id', name: 'secret-name' };
+  vi.spyOn(app.auth, 'request')
+    .mockResolvedValueOnce(
+      Response.json({ offset: 0, total: 4, items: [entry, other], next: 'secret-url' }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ offset: 2, total: 4, items: [entry, null], next: null }),
+    );
+  await app.loadPlaylists();
+  expect(app.playlists()).toEqual([other, entry]);
+  expect(app.playlistFailed()).toBe(false);
+  expect(app.playlistStatus()).toContain('Repeated IDs: 1');
+  expect(app.log.display()).toContain('offset 2');
+  expect(app.log.display()).toContain('Missing entries: 1');
+  expect(app.log.display()).not.toContain('secret-');
+});
+
+it('explains a total mismatch without blocking startup or replacing existing playlists', async () => {
+  const { app } = await setup();
+  vi.spyOn(app.auth, 'request')
+    .mockResolvedValueOnce(Response.json({ items: [list], total: 2, next: null }))
+    .mockResolvedValueOnce(Response.json({ items: [other], total: 2, next: null }));
+  await app.loadPlaylists();
+  expect(app.playlists()).toEqual([list]);
+  expect(app.playlistStatus()).toContain('reported 2, returned 1');
+  await app.refreshPlaylists();
+  expect(app.playlists()).toEqual([list]);
+  expect(app.refreshMessage()).toContain('Keeping the previous list');
+});
+
+it('accepts 50 + 18 entries with one repeated playlist ID on startup and refresh', async () => {
+  const { app } = await setup();
+  const rows = Array.from({ length: 67 }, (_, i) => ({
+    id: String(i),
+    name: 'Mix ' + i,
+    uri: 'spotify:playlist:' + i,
+  }));
+  const request = vi
+    .spyOn(app.auth, 'request')
+    .mockImplementation(async (url) =>
+      Response.json(
+        url === 'next'
+          ? { items: rows.slice(49), offset: 50, total: 68, next: null }
+          : { items: rows.slice(0, 50), offset: 0, total: 68, next: 'next' },
+      ),
+    );
+  await app.loadPlaylists();
+  expect(app.playlistStatus()).toBe('');
+  expect(app.playlists()).toHaveLength(67);
+  expect(request).toHaveBeenCalledTimes(2);
+  request.mockClear();
+  rows[0].name = 'Changed';
+  await app.refreshPlaylists();
+  expect(request.mock.calls.map(([url]) => url)).toEqual([
+    expect.stringContaining('limit=50'),
+    'next',
+  ]);
+  expect(app.playlists()).toEqual(rows);
+  expect(app.refreshMessage()).toBe('Playlists refreshed.');
+  expect(app.log.display()).toContain('Repeated IDs: 1');
+});
