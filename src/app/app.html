@@ -320,7 +320,7 @@
           <strong>{{ editStep() === 'move' ? 'Move to playlist' : 'Copy to playlist' }}</strong>
           @if (canCreatePlaylist()) {
             <button (click)="playlistName.set(''); nameField.value = ''; nameDialog.showModal()">
-              New playlist…
+              Create new Playlist...
             </button>
           }
           <div

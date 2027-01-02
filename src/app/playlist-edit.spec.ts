@@ -380,7 +380,7 @@ it.each(['Copy', 'Move'])(
     app.playlists.set([source]);
     fixture.detectChanges();
     click(action + ' to playlist…');
-    click('New playlist…');
+    click('Create new Playlist...');
     expect(nameDialog.open).toBe(true);
     const input = nameDialog.querySelector('input')!;
     input.value = '   Evening   ';
@@ -423,7 +423,7 @@ it('rejects whitespace and cancels back to the same destination grid', async () 
   const { app, fixture, click, dialog, nameDialog, calls } = await setup();
   click('Move to playlist…');
   const grid = dialog.querySelector('.track-grid');
-  click('New playlist…');
+  click('Create new Playlist...');
   const input = nameDialog.querySelector('input')!;
   input.value = '   ';
   input.dispatchEvent(new Event('input'));
