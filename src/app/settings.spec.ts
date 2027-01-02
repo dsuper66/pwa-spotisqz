@@ -546,3 +546,133 @@ it('accepts 50 + 18 entries with one repeated playlist ID on startup and refresh
   expect(app.refreshMessage()).toBe('Playlists refreshed.');
   expect(app.log.display()).toContain('Repeated IDs: 1');
 });
+
+it('marks empty and other-owned playlists independently and keeps empty tiles usable', async () => {
+  const { app, root, fixture } = await setup();
+  const mine = { ...list, items: { total: 0 }, owner: { id: 'user' } };
+  const shared = { ...other, tracks: { total: 0 }, collaborative: true, owner: { id: 'another' } };
+  app.playlists.set([
+    mine,
+    shared,
+    { ...renamed, id: 'third', owner: { id: 'another' } },
+    { ...other, id: 'unknown' },
+  ]);
+  fixture.detectChanges();
+  const tiles = root.querySelectorAll<HTMLButtonElement>('.track-grid .track-square');
+  expect(tiles).toHaveLength(4);
+  expect(tiles[0].matches('.empty-playlist:not(.other-owner)')).toBe(true);
+  expect(tiles[1].matches('.empty-playlist.other-owner')).toBe(true);
+  expect(tiles[1].ariaLabel).toContain('empty playlist, owned by someone else');
+  expect(tiles[2].matches('.other-owner:not(.empty-playlist)')).toBe(true);
+  expect(tiles[3].matches('.empty-playlist,.other-owner')).toBe(false);
+  app.auth.scopes.set(['playlist-modify-private', 'playlist-modify-public']);
+  expect(app.destinations()).toContain(shared);
+  vi.spyOn(app.api, 'getPlaylistTracks').mockResolvedValue([]);
+  vi.spyOn(app, 'refreshPlayback').mockResolvedValue();
+  tiles[0].click();
+  await fixture.whenStable();
+  expect(app.selectedPlaylist()).toEqual(mine);
+  expect(app.playlistStatus()).toBe('This playlist is empty.');
+  await app.selectPlaylist(renamed);
+  expect(app.playlistStatus()).toBe('No playable tracks.');
+});
+
+it('opens Edit directly on an empty owned playlist, renames it and confirms library removal', async () => {
+  const { app, root, fixture, pause, disconnect } = await setup();
+  const mine = { ...list, items: { total: 0 }, owner: { id: 'user' }, public: false };
+  app.auth.scopes.set(['playlist-modify-private', 'playlist-modify-public']);
+  app.playlists.set([other, mine]);
+  app.selectedPlaylist.set(mine);
+  const request = vi
+    .spyOn(app.auth, 'request')
+    .mockImplementation(async () => new Response(null, { status: 200 }));
+  fixture.detectChanges();
+  const dialog = root.querySelector<HTMLDialogElement>('.edit-dialog')!;
+  const click = (text: string) => {
+    Array.from(dialog.querySelectorAll('button'))
+      .find((b) => b.textContent.trim() === text)!
+      .click();
+    fixture.detectChanges();
+  };
+  root.querySelector<HTMLButtonElement>('.track-row button')!.click();
+  fixture.detectChanges();
+  expect(dialog.open).toBe(true);
+  expect(dialog.textContent).toContain('Owner · You');
+  expect(dialog.textContent).toContain('0 tracks · Private');
+  click('Rename…');
+  const input = dialog.querySelector('input')!;
+  input.value = '  ';
+  input.dispatchEvent(new Event('input'));
+  fixture.detectChanges();
+  expect(dialog.querySelector<HTMLButtonElement>('button[type=submit]')!.disabled).toBe(true);
+  input.value = '  A new name ';
+  input.dispatchEvent(new Event('input'));
+  fixture.detectChanges();
+  click('Save');
+  await vi.waitFor(() => expect(app.editBusy()).toBe(''));
+  fixture.detectChanges();
+  expect(request).toHaveBeenCalledWith(
+    'https://api.spotify.com/v1/playlists/list',
+    expect.objectContaining({ method: 'PUT', body: JSON.stringify({ name: 'A new name' }) }),
+  );
+  expect(app.playlists()[0].name).toBe('A new name');
+  expect(app.selectedPlaylist()?.name).toBe('A new name');
+  click('Delete this playlist');
+  expect(dialog.textContent).toContain(
+    'Delete this playlist. You will no longer have access to this track list.',
+  );
+  expect(dialog.textContent).toContain('A new name');
+  click('Cancel');
+  expect(request).toHaveBeenCalledTimes(1);
+  click('Delete this playlist');
+  click('Delete');
+  await vi.waitFor(() => expect(app.editBusy()).toBe(''));
+  fixture.detectChanges();
+  expect(request).toHaveBeenLastCalledWith(
+    'https://api.spotify.com/v1/me/library?uris=spotify%3Aplaylist%3Alist',
+    { method: 'DELETE' },
+  );
+  expect(app.selectedPlaylist()).toBeNull();
+  expect(app.playlists()).toEqual([other]);
+  expect(dialog.open).toBe(false);
+  expect(pause).not.toHaveBeenCalled();
+  expect(disconnect).not.toHaveBeenCalled();
+});
+
+it('shows the owner, protects collaborative names and keeps selection after an unfollow failure', async () => {
+  const { app, root, fixture } = await setup();
+  const shared = { ...list, owner: { id: 'someone', display_name: 'Sam Jones' }, public: true };
+  app.auth.scopes.set(['playlist-modify-public']);
+  app.playlists.set([shared]);
+  app.selectedPlaylist.set(shared);
+  app.tracks.set([play]);
+  app.selectedIndex.set(0);
+  const request = vi
+    .spyOn(app.auth, 'request')
+    .mockResolvedValue(new Response(null, { status: 403 }));
+  fixture.detectChanges();
+  app.openEdit();
+  fixture.detectChanges();
+  const dialog = root.querySelector<HTMLDialogElement>('.edit-dialog')!;
+  const click = (text: string) => {
+    Array.from(dialog.querySelectorAll('button'))
+      .find((b) => b.textContent.trim() === text)!
+      .click();
+    fixture.detectChanges();
+  };
+  click('Edit playlist…');
+  expect(dialog.textContent).toContain('Sam Jones');
+  expect(dialog.textContent).not.toContain('Rename');
+  click('Unfollow this playlist');
+  expect(dialog.textContent).toContain('Unfollow this playlist. You can always follow it again.');
+  await Promise.all([app.savePlaylistChange(), app.savePlaylistChange()]);
+  fixture.detectChanges();
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(dialog.textContent).toContain('403');
+  click('Cancel');
+  click('Back');
+  expect(dialog.textContent).toContain('Copy to playlist…');
+  click('Cancel');
+  expect(app.selectedIndex()).toBe(0);
+  expect(app.selectedPlaylist()).toBe(shared);
+});

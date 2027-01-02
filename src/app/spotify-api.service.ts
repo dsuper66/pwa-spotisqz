@@ -23,7 +23,7 @@ export class PlaylistReadError extends Error {
 // Spotify returns more properties, but we don't need to declare them all.
 export interface SpotifyPlaylist {
   external_urls?: { spotify?: string };
-  owner?: { id: string };
+  owner?: { id: string; display_name?: string | null };
   collaborative?: boolean;
   public?: boolean | null;
   snapshot_id?: string;
@@ -178,6 +178,28 @@ export class SpotifyApiService {
     if (url || (expected != null && received !== expected) || missing)
       throw new IncompletePlaylists(available, details);
     return available;
+  }
+
+  async renamePlaylist(id: string, name: string) {
+    if (!name.trim()) throw new Error('Enter a playlist name.');
+    const response = await this.auth.request(
+      'https://api.spotify.com/v1/playlists/' + encodeURIComponent(id),
+      {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: name.trim() }),
+      },
+    );
+    if (!response.ok) throw new Error(`Could not rename playlist (${response.status}).`);
+  }
+
+  async removePlaylistFromLibrary(id: string) {
+    const query = new URLSearchParams({ uris: 'spotify:playlist:' + id });
+    const response = await this.auth.request('https://api.spotify.com/v1/me/library?' + query, {
+      method: 'DELETE',
+    });
+    if (!response.ok)
+      throw new Error(`Could not remove playlist from library (${response.status}).`);
   }
 
   async createPrivatePlaylist(name: string): Promise<SpotifyPlaylist> {

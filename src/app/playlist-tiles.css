@@ -1,0 +1,18 @@
+.track-square.empty-playlist {
+  background: white;
+}
+
+.track-square.other-owner {
+  position: relative;
+}
+
+/* Keep the marker out of the grid sizing and the button's hit testing. */
+.other-owner::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-top: 9px solid #999;
+  border-right: 9px solid transparent;
+  pointer-events: none;
+}

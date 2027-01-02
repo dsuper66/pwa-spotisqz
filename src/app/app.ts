@@ -57,7 +57,7 @@ interface Recovery {
   standalone: true,
   imports: [DatePipe, SpotifyAttribution, Settings],
   templateUrl: './app.html',
-  styleUrl: './app.css',
+  styleUrls: ['./app.css', './playlist-tiles.css'],
 })
 export class App {
   // Obtain the shared authentication and Spotify API services.
@@ -635,6 +635,7 @@ export class App {
       !this.editBusy() &&
       !this.savingMove() &&
       this.editIndex() === null &&
+      !this.playlistPanel() &&
       this.moveSource() === null &&
       !this.startingPlayback() &&
       !this.toggling(),
@@ -683,7 +684,13 @@ export class App {
     }
     this.selectedPlaylist.set(list);
     this.tracks.set(tracks);
-    this.playlistStatus.set(tracks.length ? '' : 'No playable tracks.');
+    this.playlistStatus.set(
+      tracks.length
+        ? ''
+        : this.isEmptyPlaylist(list)
+          ? 'This playlist is empty.'
+          : 'No playable tracks.',
+    );
     // Use the latest SDK observation immediately. Normal polling continues.
     const now = this.current();
     if (now)
@@ -838,7 +845,13 @@ export class App {
       // Remember which playlist to reopen after a reload.
       sessionStorage.setItem('spotify-selected-playlist', playlist.id);
 
-      this.playlistStatus.set(tracks.length ? '' : 'No playable tracks.');
+      this.playlistStatus.set(
+        tracks.length
+          ? ''
+          : this.isEmptyPlaylist(playlist)
+            ? 'This playlist is empty.'
+            : 'No playable tracks.',
+      );
       void this.refreshPlayback();
     } catch (error) {
       if (revision !== this.playlistRevision) return;
@@ -849,6 +862,24 @@ export class App {
   }
 
   private userId = signal<string | undefined>(undefined);
+  // Spotify can omit counts. Hidden or unplayable tracks still count.
+  isEmptyPlaylist(list: SpotifyPlaylist) {
+    return (list.items?.total ?? list.tracks?.total) === 0;
+  }
+
+  otherOwner(list: SpotifyPlaylist) {
+    const me = this.userId();
+    return !!me && !!list.owner?.id && list.owner.id !== me;
+  }
+
+  playlistLabel(list: SpotifyPlaylist) {
+    return (
+      list.name +
+      (this.isEmptyPlaylist(list) ? ', empty playlist' : '') +
+      (this.otherOwner(list) ? ', owned by someone else' : '')
+    );
+  }
+
   private ownsOrCollaborates(list: SpotifyPlaylist) {
     return list.collaborative === true || (!!this.userId() && this.userId() === list.owner?.id);
   }
@@ -911,17 +942,92 @@ export class App {
         this.writable().some((list) => list.id !== this.selectedPlaylist()?.id)),
   );
 
+  playlistPanel = signal<'info' | 'rename' | 'unfollow' | null>(null);
+  playlistError = signal('');
+  ownsPlaylist = computed(
+    () => !!this.userId() && this.selectedPlaylist()?.owner?.id === this.userId(),
+  );
+  canUnfollow = computed(
+    () =>
+      !!this.userId() &&
+      !!this.selectedPlaylist()?.owner?.id &&
+      this.auth.scopes().includes('playlist-modify-public') &&
+      this.playlists().some((list) => list.id === this.selectedPlaylist()?.id),
+  );
+
+  backFromPlaylist() {
+    if (this.editBusy()) return;
+    this.playlistError.set('');
+    if (this.playlistPanel() !== 'info') this.playlistPanel.set('info');
+    else if (this.editIndex() !== null) this.playlistPanel.set(null);
+    else this.closeEdit();
+  }
+
+  async savePlaylistChange() {
+    const list = this.selectedPlaylist();
+    const action = this.playlistPanel();
+    const name = this.playlistName().trim();
+    if (
+      !list ||
+      this.daily() ||
+      this.editBusy() ||
+      this.savingMove() ||
+      this.refreshingPlaylists() ||
+      !this.auth.connected() ||
+      this.deleting()
+    )
+      return;
+    if (action === 'rename') {
+      if (!this.ownsPlaylist() || !this.hasEditScope() || !name || name === list.name) return;
+    } else if (action !== 'unfollow' || !this.canUnfollow()) return;
+
+    const revision = this.playlistRevision;
+    const current = () =>
+      !this.destroyed &&
+      this.auth.connected() &&
+      !this.deleting() &&
+      revision === this.playlistRevision &&
+      this.selectedPlaylist() === list;
+    this.playlistError.set('');
+    this.editBusy.set(action === 'rename' ? 'Renaming playlist…' : 'Removing from library…');
+    try {
+      if (action === 'rename') await this.api.renamePlaylist(list.id, name);
+      else await this.api.removePlaylistFromLibrary(list.id);
+      if (!current()) return;
+      if (action === 'rename') {
+        const renamed = { ...list, name };
+        this.selectedPlaylist.set(renamed);
+        this.setPlaylists(this.playlists().map((p) => (p.id === list.id ? renamed : p)));
+        this.playlistPanel.set('info');
+      } else {
+        this.playlists.update((lists) => lists.filter((p) => p.id !== list.id));
+        this.clearSelection();
+        this.playlistStatus.set('Removed “' + list.name + '” from your library.');
+      }
+    } catch (error) {
+      if (current())
+        this.playlistError.set(
+          error instanceof Error ? error.message : 'Refresh playlists to check the result.',
+        );
+    } finally {
+      this.editBusy.set('');
+      if (this.selectedPlaylist()?.id !== list.id || !this.auth.connected()) this.closeEdit();
+    }
+  }
+
   openEdit() {
     if (
       this.refreshingPlaylists() ||
       this.editBusy() ||
       this.savingMove() ||
       this.editIndex() !== null ||
-      !this.editTrack()
+      this.playlistPanel() ||
+      (!this.editTrack() && !this.selectedPlaylist())
     )
       return;
     // Playback can advance while the menu is open. Pin the chosen occurrence.
     this.editIndex.set(this.moveIndex());
+    if (!this.editTrack()) this.playlistPanel.set('info');
     this.editStep.set('menu');
     this.playlistStatus.set('');
     this.editDialog()?.nativeElement.showModal();
@@ -929,6 +1035,9 @@ export class App {
 
   closeEdit() {
     if (this.editBusy()) return;
+    this.playlistPanel.set(null);
+    this.playlistError.set('');
+    this.playlistName.set('');
     this.editIndex.set(null);
     this.duplicateTarget = undefined;
     this.editStep.set('menu');
@@ -1480,6 +1589,7 @@ export class App {
         navigation !== this.playlistRevision ||
         this.savingMove() ||
         this.editIndex() !== null ||
+        !!this.playlistPanel() ||
         this.destroyed ||
         !this.auth.connected() ||
         document.visibilityState !== 'visible' ||

@@ -164,13 +164,18 @@
             }
           }
         </div>
-        @if (needsConsent()) {
+        @if (needsConsent() && !selectedPlaylist()) {
           <button (click)="auth.login()">Enable editing</button>
         } @else if (moveSource() !== null) {
           <button (click)="cancelMove()">Cancel</button>
         } @else {
           <button
-            [disabled]="!editTrack() || startingPlayback() || toggling() || savingMove()"
+            [disabled]="
+              (!selectedPlaylist() && !editTrack()) ||
+              startingPlayback() ||
+              toggling() ||
+              savingMove()
+            "
             (click)="openEdit()"
           >
             Edit
@@ -207,7 +212,14 @@
         }
       } @else if (!inTracks()) {
         @for (playlist of playlists(); track playlist.id) {
-          <button class="track-square" (click)="selectPlaylist(playlist)">
+          <button
+            class="track-square"
+            [class.empty-playlist]="isEmptyPlaylist(playlist)"
+            [class.other-owner]="otherOwner(playlist)"
+            [attr.aria-label]="playlistLabel(playlist)"
+            [title]="playlistLabel(playlist)"
+            (click)="selectPlaylist(playlist)"
+          >
             <span class="track-label">{{ playlist.name }}</span>
           </button>
         }
@@ -293,10 +305,93 @@
   #editDialog
   class="edit-dialog"
   [class.picking]="editStep() === 'move' || editStep() === 'add'"
-  aria-label="Edit track"
-  (cancel)="$event.preventDefault(); closeEdit()"
+  [attr.aria-label]="playlistPanel() ? 'Edit playlist' : 'Edit track'"
+  (cancel)="$event.preventDefault(); playlistPanel() ? backFromPlaylist() : closeEdit()"
 >
-  @if (editIndex() !== null && editTrack(); as track) {
+  @if (playlistPanel() && selectedPlaylist(); as list) {
+    <strong>{{ list.name }}</strong>
+    @if (editBusy()) {
+      <p role="status">{{ editBusy() }}</p>
+    } @else {
+      @switch (playlistPanel()) {
+        @case ('info') {
+          <p>
+            Owner ·
+            {{ ownsPlaylist() ? 'You' : list.owner?.display_name || list.owner?.id || 'Unknown' }}
+          </p>
+          @let count = list.items?.total ?? list.tracks?.total;
+          <p>
+            {{
+              count === undefined
+                ? 'Track count unknown'
+                : count + (count === 1 ? ' track' : ' tracks')
+            }}
+            ·
+            {{
+              list.public === true
+                ? 'Public'
+                : list.public === false
+                  ? 'Private'
+                  : 'Visibility unknown'
+            }}
+          </p>
+          @if (ownsPlaylist() && hasEditScope()) {
+            <button (click)="playlistName.set(list.name); playlistPanel.set('rename')">
+              Rename…
+            </button>
+          }
+          @if (canUnfollow()) {
+            <button (click)="playlistPanel.set('unfollow')">
+              {{ ownsPlaylist() ? 'Delete this playlist' : 'Unfollow this playlist' }}
+            </button>
+          }
+          @if (
+            !auth.scopes().includes('playlist-modify-public') || (ownsPlaylist() && !hasEditScope())
+          ) {
+            <button (click)="auth.login()">Enable editing</button>
+          }
+        }
+        @case ('rename') {
+          <form id="rename-playlist" (submit)="$event.preventDefault(); savePlaylistChange()">
+            <label
+              >Playlist name
+              <input
+                #renameField
+                required
+                autocomplete="off"
+                [value]="playlistName()"
+                (input)="playlistName.set(renameField.value)"
+              />
+            </label>
+          </form>
+          <button
+            type="submit"
+            form="rename-playlist"
+            [disabled]="!playlistName().trim() || playlistName().trim() === list.name"
+          >
+            Save
+          </button>
+        }
+        @case ('unfollow') {
+          @if (ownsPlaylist()) {
+            <p>Delete this playlist. You will no longer have access to this track list.</p>
+          } @else {
+            <p>Unfollow this playlist. You can always follow it again.</p>
+          }
+          <button (click)="savePlaylistChange()">
+            {{ ownsPlaylist() ? 'Delete' : 'Unfollow' }}
+          </button>
+        }
+      }
+      @if (playlistError()) {
+        <p role="alert">{{ playlistError() }}</p>
+      }
+      <button (click)="backFromPlaylist()">
+        {{ playlistPanel() === 'info' ? 'Back' : 'Cancel' }}
+      </button>
+      <app-spotify-attribution [playlist]="list" />
+    }
+  } @else if (editIndex() !== null && editTrack(); as track) {
     @if (editBusy()) {
       <p role="status">{{ editBusy() }}</p>
     } @else {
@@ -311,6 +406,9 @@
             Move to playlist…
           </button>
           <button [disabled]="!canAdd()" (click)="editStep.set('add')">Copy to playlist…</button>
+          @if (selectedPlaylist() && !daily()) {
+            <button (click)="playlistPanel.set('info')">Edit playlist…</button>
+          }
         }
         @case ('remove') {
           <p>Remove {{ track.name }} from {{ selectedPlaylist()?.name }}?</p>
@@ -336,7 +434,14 @@
             "
           >
             @for (list of destinations(); track list.id) {
-              <button class="track-square" (click)="commitEdit(list)">
+              <button
+                class="track-square"
+                [class.empty-playlist]="isEmptyPlaylist(list)"
+                [class.other-owner]="otherOwner(list)"
+                [attr.aria-label]="playlistLabel(list)"
+                [title]="playlistLabel(list)"
+                (click)="commitEdit(list)"
+              >
                 <span class="track-label">{{ list.name }}</span>
               </button>
             }

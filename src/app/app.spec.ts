@@ -1367,7 +1367,13 @@ describe('single playlist move', () => {
     app.auth.scopes.set([]);
     fixture.detectChanges();
     expect(app.canMove()).toBe(false);
-    expect(root.querySelector('.track-row button')?.textContent).toContain('Enable editing');
+    expect(root.querySelector('.track-row button')?.textContent).toContain('Edit');
+    app.openEdit();
+    fixture.detectChanges();
+    root.querySelector<HTMLButtonElement>('.edit-dialog button:nth-last-of-type(2)')!.click();
+    fixture.detectChanges();
+    expect(root.querySelector('.edit-dialog')?.textContent).toContain('Enable editing');
+    app.closeEdit();
     app.auth.scopes.set(['playlist-modify-private']);
     expect(app.canMove()).toBe(true);
     app.showHistory();

@@ -173,6 +173,7 @@ it('shows the ordered menu and restores the original grid and playback on cancel
     'Reorder here…',
     'Move to playlist…',
     'Copy to playlist…',
+    'Edit playlist…',
     'Cancel',
   ]);
   const grid = root.querySelector<HTMLElement>('.track-grid')!;
@@ -344,6 +345,7 @@ it('allows Copy from a read-only playlist without giving source editing rights',
     true,
     true,
     true,
+    false,
     false,
     false,
   ]);
